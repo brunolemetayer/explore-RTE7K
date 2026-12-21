@@ -38,7 +38,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-      - run: pip install "pypowsybl>=1.18" pandas numpy
+      - run: pip install -r requirements.txt
       - name: Données du site
         env:
           SNAPSHOTS: ${{ github.event.inputs.snapshots }}
