@@ -463,8 +463,12 @@ async function renderExplore() {
   side.replaceChildren(head, body, bar);
   const updatePending = () => {
     const n = S.edits.size, here = [...S.edits.keys()].filter((k) => k.startsWith(s.id + '|')).length;
-    pending.textContent = n ? `${n} modification${n > 1 ? 's' : ''} non enregistrée${n > 1 ? 's' : ''}${here < n ? ` (dont ${here} ici)` : ''}` : 'Topologie du snapshot d\'origine';
-    pending.style.color = n ? '#2964a0' : '#737272';
+    const saved = S.variants.find((v) => sameEdits(v.edits, S.edits));
+    const pl = n > 1 ? 's' : '', ici = here < n ? ` (dont ${here} ici)` : '';
+    pending.textContent = !n ? 'Topologie du snapshot d\'origine'
+      : saved ? `${n} modification${pl}${ici}, enregistrée${pl} : ${saved.label.split(' :')[0]}`
+        : `${n} modification${pl} non enregistrée${pl}${ici}`;
+    pending.style.color = !n ? '#737272' : saved ? '#0e6d40' : '#2964a0';
     variants.replaceChildren(...S.variants.map((v) => h('div', {}, '✓ ' + v.label)));
   };
   updatePending();
@@ -546,8 +550,13 @@ function sizeSld(box) {
   const w = +svg.dataset.w, hh = +svg.dataset.h, base = Math.min(1, (box.clientWidth - 2) / w);
   svg.style.width = (w * base * S.sldZoom) + 'px'; svg.style.height = (hh * base * S.sldZoom) + 'px';
 }
+function sameEdits(a, b) {
+  if (a.size !== b.size) return false;
+  for (const [k, v] of a) if (b.get(k) !== v) return false;
+  return true;
+}
 function saveVariant() {
-  const n = S.edits.size; if (!n) return;
+  const n = S.edits.size; if (!n || S.variants.some((v) => sameEdits(v.edits, S.edits))) return;
   const subs = new Set([...S.edits.keys()].map((k) => k.split('|')[0]));
   S.variants.push({ label: `Variante ${S.variants.length + 1} : ${n} modification${n > 1 ? 's' : ''} (${[...subs].join(', ')}), ${new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`, edits: new Map(S.edits) });
   renderExplore();
