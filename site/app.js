@@ -12,6 +12,7 @@ const $ = (id) => document.getElementById(id);
 function h(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
+    if (k.startsWith('aria-') && typeof v === 'boolean') { e.setAttribute(k, String(v)); continue; }
     if (v === undefined || v === null || v === false) continue;
     if (k === 'class') e.className = v;
     else if (k === 'style') e.style.cssText = v;
@@ -59,7 +60,7 @@ async function fetchMaybeGz(url) {
 const S = {
   snaps: [], snap: null, geo: null, data: null,
   mode: 'explore', sub: 'vary', sel: null, kv: new Set(KV_LEVELS), showOpen: true,
-  edits: new Map(), variants: [], detail: null, sldZoom: 1,
+  edits: new Map(), variants: [], detail: null, sldZoom: 1, topoSel: 'current', marks: [],
   mains: [], comps: [], compMode: 'uniform', adding: null, addCardSub: null,
   lineSel: null, highlight: null, lineFactors: null, lineScale: 1, subFactors: null,
   view: null, rows: new Map(), cols: new Map(),
@@ -71,16 +72,16 @@ async function init() {
   S.snaps = snaps; S.geo = geo;
   const sel = $('snapSelect');
   snaps.forEach((s) => sel.append(h('option', { value: s.key }, s.label)));
-  sel.addEventListener('change', () => loadSnapshot(sel.value));
+  sel.addEventListener('change', () => loadSnapshot(sel.value, false));
   buildKvToggles();
   setupMap();
   setupSearch();
   $('tabExplore').addEventListener('click', () => setMode('explore'));
   $('tabSimu').addEventListener('click', () => setMode('simu'));
-  await loadSnapshot(snaps[0].key);
+  await loadSnapshot(snaps[0].key, true);
 }
 
-async function loadSnapshot(key) {
+async function loadSnapshot(key, first) {
   $('loading').hidden = false;
   const d = await fetch(`data/${key}/base.json`).then((r) => r.json());
   const obj = (fields, row) => Object.fromEntries(fields.map((f, i) => [f, row[i]]));
@@ -93,25 +94,76 @@ async function loadSnapshot(key) {
   d.gens.forEach((g) => { if (!d.gensBySub.has(g.sub)) d.gensBySub.set(g.sub, []); d.gensBySub.get(g.sub).push(g); });
   d.gensBySub.forEach((a) => a.sort((x, y) => y.pmax - x.pmax));
   d.ptdfLines = d.lines.filter((l) => l.ptdf >= 0).sort((a, b) => a.ptdf - b.ptdf);
-  d.nL = d.ptdfLines.length; d.nG = d.gens.length;
+  d.nL = d.ptdfLines.length; d.nConn = d.gens.filter((g) => g.on).length;
   d.sum = Float64Array.from(d.ptdf_sum);
   S.data = d; S.snap = key; S.rows = new Map(); S.cols = new Map(); S.detail = null; S.edits = new Map();
-  $('snapLabel').textContent = `Snapshot du ${d.label} · ${d.subs.length.toLocaleString('fr-FR')} postes, ${d.lines.length.toLocaleString('fr-FR')} lignes, ${d.gens.length.toLocaleString('fr-FR')} groupes`;
-  // sélections par défaut
+  $('snapLabel').textContent = `Snapshot du ${d.label} · ${d.subs.length.toLocaleString('fr-FR')} postes, ${d.lines.length.toLocaleString('fr-FR')} lignes, ${d.nConn.toLocaleString('fr-FR')} groupes connectés`;
+  // remise à zéro complète : topologie, variantes, simulation, vue
   S.sel = (d.subById.get('TAVEL') || d.subs.reduce((a, b) => (b.kv > a.kv ? b : a))).i;
-  const pick = (id) => d.genById.get(id);
-  S.mains = [['GRAV57GRAV5T1', 200], ['BLAYA7GR1', 500]].filter(([id]) => pick(id)).map(([id, mw]) => ({ g: pick(id).i, mw }));
-  const comps = [['TRICA6TRANCHE1', 25], ['BUGEY7G2', 25], ['GOLF57GOLF51', 50]].filter(([id]) => pick(id));
-  S.comps = comps.map(([id, w]) => ({ g: pick(id).i, w }));
-  S.lineSel = null;
+  S.variants = []; S.topoSel = 'current'; S.sldZoom = 1; S.marks = []; S.sldSrv = null; S.srvLines = null;
+  S.mains = []; S.comps = []; S.compMode = 'uniform'; S.adding = null; S.addCardSub = null;
+  S.lineSel = null; S.highlight = null; S.lineFactors = null; S.subFactors = null; S.dp = null;
+  if (first) {   // exemple à l'ouverture du site
+    const pick = (id) => d.genById.get(id);
+    S.mains = [['GRAV57GRAV5T1', 200], ['BLAYA7GR1', 500]].filter(([id]) => pick(id)).map(([id, mw]) => ({ g: pick(id).i, mw }));
+  }
+  $('q').value = ''; $('qHits').hidden = true; renderAddCard();
   drawBase();
+  fitFrance();
   $('loading').hidden = true;
   await refresh();
 }
 
-async function genRow(g) {
-  if (!S.rows.has(g)) S.rows.set(g, fetch(`data/${S.snap}/ptdf/g/${g}.bin`).then((r) => r.arrayBuffer()).then((b) => new Int16Array(b)));
-  return S.rows.get(g);
+async function genRow(row) {
+  if (!S.rows.has(row)) S.rows.set(row, fetch(`data/${S.snap}/ptdf/g/${row}.bin`).then((r) => r.arrayBuffer()).then((b) => new Int16Array(b)));
+  return S.rows.get(row);
+}
+
+/* Topologie utilisée par la simulation : groupes connectés ou non (les PTDF restent celles du snapshot) */
+function topoEdits() {
+  if (S.topoSel === 'orig') return new Map();
+  if (S.topoSel === 'current') return S.edits;
+  return (S.variants[+S.topoSel] || { edits: new Map() }).edits;
+}
+function genKey(g) { return editKey(S.data.subs[g.sub].id, 'dep', `${g.vl}/G/${g.id}`); }
+function genOn(g, E = topoEdits()) { const k = genKey(g); return E.has(k) ? E.get(k) : !!g.on; }
+const genAvail = (g, E) => g.row >= 0 && genOn(g, E);
+async function topoSum() {
+  const d = S.data, E = topoEdits(), sum = Float64Array.from(d.sum);
+  let N = d.nConn;
+  for (const g of d.gens) {
+    if (g.row < 0) continue;
+    const on = genOn(g, E);
+    if (on === !!g.on) continue;
+    const r = await genRow(g.row), sg = on ? 1 : -1;
+    for (let j = 0; j < sum.length; j++) sum[j] += sg * r[j] / d.scale;
+    N += sg;
+  }
+  return { sum, N, E };
+}
+/* API de recalcul (server/app.py), utilisée dès que la topologie diffère du snapshot */
+const API = (window.RTE7K_API || '').replace(/\/+$/, '');
+const useServer = () => !!API && topoEdits().size > 0;
+const b64i16 = (str) => { const bin = atob(str), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Int16Array(u.buffer); };
+async function api(path, body) {
+  const r = await fetch(`${API}/api/${S.snap}/${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  if (!r.ok) throw new Error(`serveur : ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+async function serverLineMap() {   // indice serveur -> indice PTDF du site
+  if (!S.srvLines || S.srvLines.key !== S.snap) {
+    const { lines } = await api('lines');
+    const d = S.data, byId = new Map(d.ptdfLines.map((l) => [l.id, l.ptdf]));
+    S.srvLines = { key: S.snap, map: lines.map((id) => (byId.has(id) ? byId.get(id) : -1)) };
+  }
+  return S.srvLines.map;
+}
+const editList = () => [...topoEdits().entries()];
+
+function reconnect(g) {
+  const k = genKey(g);
+  if (g.on) S.edits.delete(k); else S.edits.set(k, true);
+  S.topoSel = 'current';
 }
 async function lineCol(j) {
   if (!S.cols.has(j)) S.cols.set(j, fetch(`data/${S.snap}/ptdf/l/${j}.bin`).then((r) => r.arrayBuffer()).then((b) => new Int16Array(b)));
@@ -124,8 +176,8 @@ const M = { svg: null, gGeo: null, gLines: null, gSubs: null, lineEls: [], subEl
 function setupMap() {
   const svg = $('map');
   M.svg = svg;
-  M.gGeo = s_('g'); M.gLines = s_('g'); M.gHi = s_('g'); M.gSubs = s_('g');
-  svg.append(M.gGeo, M.gLines, M.gHi, M.gSubs);
+  M.gGeo = s_('g'); M.gLines = s_('g'); M.gHi = s_('g'); M.gSubs = s_('g'); M.gMarks = s_('g');
+  svg.append(M.gGeo, M.gLines, M.gHi, M.gSubs, M.gMarks);
   S.geo.countries.forEach((c) => M.gGeo.append(s_('path', { d: c.d, fill: c.fr ? '#ffffff' : '#f4f5f4', stroke: '#a1a1a0', 'stroke-width': 0.8, 'vector-effect': 'non-scaling-stroke' })));
   fitFrance();
   svg.addEventListener('wheel', (e) => { e.preventDefault(); const p = toUser(e); zoomAt(p.x, p.y, e.deltaY < 0 ? 1.25 : 0.8); }, { passive: false });
@@ -200,8 +252,8 @@ function styleLines() {
     const e = M.lineEls[i];
     if (!lineVisible(l)) { e.setAttribute('display', 'none'); return; }
     e.removeAttribute('display');
-    let color = KV_COLOR[l.kv] || '#a1a1a0', op = 1, w = KV_WIDTH[l.kv] || 0.6;
-    if (simu) { color = '#a1a1a0'; op = 0.35; }
+    let color = KV_COLOR[l.kv] || '#a1a1a0', op = 0.55, w = KV_WIDTH[l.kv] || 0.6;
+    if (simu) { color = '#b5b4b3'; op = 0.2; }
     if (simu && S.sub === 'vary' && F && l.ptdf >= 0) {
       const c = divColor(F[l.ptdf] / S.lineScale);
       if (c) { color = c; op = 1; w = Math.max(w, 1.4); }
@@ -222,8 +274,6 @@ function scheduleSubs() { if (!subsPending && S.data) { subsPending = true; requ
 function styleSubs() {
   const d = S.data; if (!d) return;
   const k = S.view.w / M.svg.clientWidth, minKv = subMinKv(), simu = S.mode === 'simu';
-  const inSimu = new Set();
-  if (simu && S.sub === 'vary') S.mains.concat(S.compMode === 'chosen' ? S.comps : []).forEach((m) => inSimu.add(d.gens[m.g].sub));
   const SF = simu && S.sub === 'line' ? S.subFactors : null;
   d.subs.forEach((s, i) => {
     const e = M.subEls[i];
@@ -231,14 +281,37 @@ function styleSubs() {
     let show = shownKv && s.kv >= minKv, r = s.kv >= 400 ? 3 : s.kv >= 225 ? 2.4 : 1.8, fill = '#3e3e3d', stroke = '#ffffff', sw = 0.8;
     if (simu) fill = '#a1a1a0';
     if (SF && SF.has(i)) { const v = SF.get(i); fill = divColor(v) || '#cdcccb'; r = 3 + 6 * Math.min(1, Math.sqrt(Math.abs(v))); stroke = '#3e3e3d'; sw = 0.8; show = true; }
-    if (inSimu.has(i)) { fill = '#ffffff'; stroke = '#15253c'; sw = 2.5; r = 6; show = true; }
     if (i === S.sel && !(simu && S.sub === 'line')) { fill = '#2964a0'; stroke = '#ffffff'; sw = 2.5; r = 8; show = true; }
     if (!show) { e.setAttribute('display', 'none'); return; }
     e.removeAttribute('display');
     e.setAttribute('r', r * k); e.setAttribute('fill', fill); e.setAttribute('stroke', stroke); e.setAttribute('stroke-width', sw * k);
   });
   // le poste sélectionné et les postes de simulation au premier plan
-  [...inSimu, S.sel].forEach((i) => { if (i !== null && M.subEls[i]) M.gSubs.append(M.subEls[i]); });
+  if (S.sel !== null && M.subEls[S.sel]) M.gSubs.append(M.subEls[S.sel]);
+  drawMarks(k);
+}
+
+/* Pictos des groupes simulés : rond = principal, losange = compensation ; couleur et taille = variation */
+function drawMarks(k) {
+  M.gMarks.replaceChildren();
+  const marks = S.mode === 'simu' && S.sub === 'vary' ? S.marks : [];
+  if (!marks.length) return;
+  const d = S.data, mx = Math.max(1, ...marks.map((m) => Math.abs(m.mw)));
+  marks.slice().sort((a, b) => Math.abs(b.mw) - Math.abs(a.mw)).forEach((m) => {
+    const s = d.subs[m.sub], t = Math.abs(m.mw) / mx, r = (7 + 9 * Math.sqrt(t)) * k;
+    const fill = m.mw === 0 ? '#e1e1e0' : divColor(Math.sign(m.mw) * Math.max(0.3, t));
+    const x = s.x + (m.kind === 'comp' && m.shift ? r * 1.2 : 0), y = s.y;
+    const shape = m.kind === 'main'
+      ? s_('circle', { cx: x, cy: y, r })
+      : s_('polygon', { points: `${x},${y - r * 1.25} ${x + r * 1.25},${y} ${x},${y + r * 1.25} ${x - r * 1.25},${y}` });
+    shape.setAttribute('fill', fill); shape.setAttribute('stroke', '#15253c'); shape.setAttribute('stroke-width', 1.5 * k);
+    const title = s_('title'); title.textContent = `${m.kind === 'main' ? 'Groupe(s) principal(aux)' : 'Compensation'} · ${s.nom} : ${fmt(m.mw)} MW`;
+    shape.append(title);
+    const label = s_('text', { x, y: y - r * 1.35 - 3 * k, 'text-anchor': 'middle', 'font-size': 12 * k, 'font-weight': 700,
+      fill: '#201f1f', stroke: '#ffffff', 'stroke-width': 3 * k, 'paint-order': 'stroke', 'font-family': 'Nunito, sans-serif' });
+    label.textContent = fmt(m.mw);
+    M.gMarks.append(shape, label);
+  });
 }
 
 function nearestSub(p, tolPx = 9) {
@@ -272,11 +345,11 @@ function hover(e) {
     const li = nearestLine(p);
     if (li !== null) text = lineLabel(d.lines[li]);
   } else {
-    const si = nearestSub(p);
+    const si = nearestSub(p, S.lineFactors ? 5 : 9);
     if (si !== null) { const s = d.subs[si]; text = `${s.nom} (${s.id}) · ${s.kv} kV`; }
     else if (S.mode === 'simu' && S.lineFactors) {
       const li = nearestLine(p, 5);
-      if (li !== null) { const l = d.lines[li]; text = lineLabel(l) + ' : ' + (l.cap ? fmt(100 * S.lineFactors[l.ptdf] / l.cap, 1) + ' % de la limite' : fmt(S.lineFactors[l.ptdf]) + ' MW'); }
+      if (li !== null) { const l = d.lines[li], dp = S.dp[l.ptdf]; text = `${lineLabel(l)} : ${fmt(dp)} MW` + (l.cap ? ` (${fmt(100 * dp / l.cap, 1)} % de la limite)` : ''); }
     }
   }
   M.svg.classList.toggle('pointer', !!text);
@@ -344,6 +417,7 @@ function setMode(m) {
 async function refresh(fit) {
   if (!S.data) return;
   S.lineFactors = null; S.subFactors = null; S.highlight = null;
+  if (!(S.mode === 'simu' && S.sub === 'vary')) S.marks = [];
   if (S.mode === 'explore') { renderExplore(); renderLegend(); }
   else if (S.sub === 'vary') await renderVary();
   else await renderLine(fit);
@@ -366,6 +440,13 @@ async function renderExplore() {
         h('div', { style: 'display:flex;gap:6px;align-items:center' }, swInfo,
           h('button', { class: 'zoom-btn btn small', 'aria-label': 'Réduire le schéma', onclick: () => { S.sldZoom = Math.max(0.4, S.sldZoom / 1.25); sizeSld(sldBox); } }, '−'),
           h('button', { class: 'btn small', 'aria-label': 'Agrandir le schéma', onclick: () => { S.sldZoom = Math.min(3, S.sldZoom * 1.25); sizeSld(sldBox); } }, '+'))),
+      API ? h('div', { class: 'row-between' },
+        h('span', { class: 'muted', id: 'sldSrvInfo' }, S.sldSrv && S.sldSrv.sub === s.id ? 'Schéma recalculé par le serveur avec vos modifications.' : 'Schéma du snapshot ; les modifications sont signalées en bleu.'),
+        h('button', { class: 'btn small', onclick: async (e) => {
+          e.target.disabled = true; e.target.textContent = 'Calcul…';
+          try { const r = await api(`sld/${encodeURIComponent(s.id)}`, { edits: [...S.edits.entries()] }); S.sldSrv = { sub: s.id, svg: r.svg, sw: r.sw }; }
+          catch (err) { $('sldSrvInfo').textContent = 'Serveur indisponible : ' + err.message; e.target.disabled = false; e.target.textContent = 'Recalculer le schéma'; return; }
+          renderExplore(); } }, 'Recalculer le schéma')) : null,
       sldBox,
       h('div', { class: 'note' }, 'Cliquez un disjoncteur ou un sectionneur sur le schéma pour l\'ouvrir ou le fermer. Un organe modifié est surligné en bleu.')),
   );
@@ -376,7 +457,7 @@ async function renderExplore() {
   const bar = h('div', { class: 'save-bar' },
     h('div', { class: 'row-between' }, pending,
       h('div', { style: 'display:flex;gap:8px' },
-        h('button', { class: 'btn', onclick: () => { S.edits.clear(); renderExplore(); } }, 'Annuler'),
+        h('button', { class: 'btn', onclick: () => { S.edits.clear(); S.sldSrv = null; renderExplore(); } }, 'Annuler'),
         h('button', { class: 'btn primary', onclick: saveVariant }, 'Enregistrer la variante'))),
     variants);
   side.replaceChildren(head, body, bar);
@@ -384,29 +465,38 @@ async function renderExplore() {
     const n = S.edits.size, here = [...S.edits.keys()].filter((k) => k.startsWith(s.id + '|')).length;
     pending.textContent = n ? `${n} modification${n > 1 ? 's' : ''} non enregistrée${n > 1 ? 's' : ''}${here < n ? ` (dont ${here} ici)` : ''}` : 'Topologie du snapshot d\'origine';
     pending.style.color = n ? '#2964a0' : '#737272';
-    variants.replaceChildren(...S.variants.map((v) => h('div', {}, '✓ ' + v)));
+    variants.replaceChildren(...S.variants.map((v) => h('div', {}, '✓ ' + v.label)));
   };
   updatePending();
 
   let det;
   try {
-    if (!S.detail || S.detail.i !== S.sel) S.detail = Object.assign(JSON.parse(await fetchMaybeGz(`data/${S.snap}/subs/${S.sel}.json.gz`)), { i: S.sel });
+    if (!S.detail || S.detail.i !== S.sel) {
+      S.detail = Object.assign(JSON.parse(await fetchMaybeGz(`data/${S.snap}/subs/${S.sel}.json.gz`)), { i: S.sel });
+      // état d'origine des organes, lu dans le schéma du snapshot
+      S.detail.origByEq = {};
+      if (S.detail.svg) {
+        const doc = new DOMParser().parseFromString(S.detail.svg, 'image/svg+xml');
+        for (const [nodeId, [eq]] of Object.entries(S.detail.sw)) { const el = doc.getElementById(nodeId); if (el) S.detail.origByEq[eq] = !el.classList.contains('sld-open'); }
+      }
+    }
     det = S.detail;
   } catch (err) { sldBox.replaceChildren(h('div', { class: 'muted', style: 'padding:12px' }, 'Schéma indisponible.')); return; }
   if (S.sel !== s.i || S.mode !== 'explore') return;
 
   // schéma unifilaire : SVG produit par PyPowsybl, organes rendus cliquables
-  if (det.svg) {
-    sldBox.innerHTML = det.svg;
+  const shown = S.sldSrv && S.sldSrv.sub === s.id ? S.sldSrv : det;
+  if (shown.svg) {
+    sldBox.innerHTML = shown.svg;
     const svg = sldBox.querySelector('svg');
     svg.dataset.w = svg.width.baseVal.value || svg.viewBox.baseVal.width; svg.dataset.h = svg.height.baseVal.value || svg.viewBox.baseVal.height;
     sizeSld(sldBox);
     let nOpen = 0, nAll = 0;
-    for (const [nodeId, [eq, kind]] of Object.entries(det.sw)) {
+    for (const [nodeId, [eq, kind]] of Object.entries(shown.sw)) {
       const el = svg.getElementById ? svg.getElementById(nodeId) : sldBox.querySelector('#' + CSS.escape(nodeId));
       if (!el) continue;
       nAll++;
-      const orig = !el.classList.contains('sld-open');
+      const orig = eq in det.origByEq ? det.origByEq[eq] : !el.classList.contains('sld-open');
       if (!orig) nOpen++;
       const key = editKey(s.id, 'sw', eq);
       el.classList.add('sld-switch');
@@ -459,19 +549,25 @@ function sizeSld(box) {
 function saveVariant() {
   const n = S.edits.size; if (!n) return;
   const subs = new Set([...S.edits.keys()].map((k) => k.split('|')[0]));
-  S.variants.push(`Variante ${S.variants.length + 1} : ${n} modification${n > 1 ? 's' : ''} (${[...subs].join(', ')}), ${new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`);
-  S.edits.clear(); renderExplore();
+  S.variants.push({ label: `Variante ${S.variants.length + 1} : ${n} modification${n > 1 ? 's' : ''} (${[...subs].join(', ')}), ${new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`, edits: new Map(S.edits) });
+  renderExplore();
 }
 
 /* ------------------------------------------------------------------ simulation : commun */
 function simuShell(content) {
   const side = $('side');
   const tabs = h('div', { class: 'tabs', role: 'tablist' },
-    h('button', { role: 'tab', 'aria-selected': S.sub === 'vary', onclick: () => { S.sub = 'vary'; refresh(true); } }, 'Faire varier des groupes'),
-    h('button', { role: 'tab', 'aria-selected': S.sub === 'line', onclick: () => { S.sub = 'line'; S.addCardSub = null; renderAddCard(); refresh(true); } }, 'Groupes influents sur une ligne'));
-  const band = h('div', { class: 'info-band' }, h('label', { for: 'topo', style: 'font-weight:700' }, 'Topologie'),
-    h('select', { id: 'topo' }, h('option', {}, 'Snapshot d\'origine'), ...S.variants.map((v) => h('option', { disabled: true }, v))),
-    h('span', {}, 'Sensibilités DC (PTDF) précalculées sur le snapshot d\'origine.'));
+    h('button', { role: 'tab', 'aria-selected': S.sub === 'vary', onclick: () => { if (S.sub !== 'vary') { S.sub = 'vary'; refresh(); } } }, 'Faire varier des groupes'),
+    h('button', { role: 'tab', 'aria-selected': S.sub === 'line', onclick: () => { if (S.sub !== 'line') { S.sub = 'line'; S.addCardSub = null; renderAddCard(); fitFrance(); refresh(); } } }, 'Groupes influents sur une ligne'));
+  const nCur = S.edits.size;
+  const topo = h('select', { id: 'topo', onchange: (e) => { S.topoSel = e.target.value; refresh(); } },
+    h('option', { value: 'current' }, nCur ? `Topologie en cours (${nCur} modification${nCur > 1 ? 's' : ''})` : 'Topologie en cours (identique au snapshot)'),
+    h('option', { value: 'orig' }, 'Snapshot d\'origine'),
+    ...S.variants.map((v, i) => h('option', { value: String(i) }, v.label)));
+  topo.value = S.topoSel;
+  const band = h('div', { class: 'info-band' }, h('label', { for: 'topo', style: 'font-weight:700' }, 'Topologie'), topo,
+    h('span', {}, API ? 'Topologie modifiée : les PTDF sont recalculées par le serveur (organes et départs). Topologie d\'origine : PTDF précalculées.'
+      : 'Les groupes connectés ou déconnectés dans l\'exploration sont pris en compte. Les PTDF restent celles du snapshot : sans serveur de recalcul, les manœuvres d\'organes ne les modifient pas.'));
   side.replaceChildren(tabs, band, content);
 }
 const genName = (g) => { const d = S.data, s = d.subs[g.sub]; return `${s.nom} · ${SRC[g.src] || g.src} · ${g.pmax} MW`; };
@@ -483,9 +579,12 @@ function genSearchPanel(list, extra) {
     const t = input.value.trim().toLowerCase(); hits.replaceChildren();
     if (t.length < 2) return;
     const have = new Set(S[list].map((x) => x.g));
-    S.data.gens.filter((g) => !have.has(g.i) && (g.id.toLowerCase().includes(t) || S.data.subs[g.sub].nom.toLowerCase().includes(t)))
-      .sort((a, b) => b.pmax - a.pmax).slice(0, 8)
-      .forEach((g) => hits.append(h('button', { class: 'gen-hit', onclick: () => addGen(list, g.i) }, h('span', {}, g.id), h('span', { class: 'muted' }, genName(g)))));
+    const E = topoEdits();
+    S.data.gens.filter((g) => g.row >= 0 && !have.has(g.i) && (g.id.toLowerCase().includes(t) || S.data.subs[g.sub].nom.toLowerCase().includes(t)))
+      .sort((a, b) => genOn(b, E) - genOn(a, E) || b.pmax - a.pmax).slice(0, 8)
+      .forEach((g) => { const on = genOn(g, E);
+        hits.append(h('button', { class: 'gen-hit', onclick: () => { if (!on) reconnect(g); addGen(list, g.i); } },
+          h('span', {}, g.id), h('span', { class: 'muted' }, genName(g) + (on ? '' : ' · déconnecté : sera reconnecté')))); });
   });
   setTimeout(() => input.focus(), 0);
   return h('div', { class: 'add-panel' }, h('label', { class: 'field-label' }, 'Rechercher un groupe'), input, hits, extra);
@@ -500,27 +599,45 @@ function renderAddCard() {
   const card = $('addCard');
   if (S.addCardSub === null || S.mode !== 'simu' || S.sub !== 'vary') { card.hidden = true; return; }
   const d = S.data, s = d.subs[S.addCardSub], gens = d.gensBySub.get(S.addCardSub) || [];
-  const mains = new Set(S.mains.map((m) => m.g)), comps = new Set(S.comps.map((c) => c.g));
+  const mains = new Set(S.mains.map((m) => m.g)), comps = new Set(S.comps.map((c) => c.g)), E = topoEdits();
+  const genRowEl = (g) => {
+    const on = genOn(g, E);
+    const head = h('span', { style: 'font:12px var(--mono)' }, `${g.id} · ${SRC[g.src] || g.src} · ${g.pmax} MW`, on ? '' : h('b', { style: 'color:#9d1439' }, ' · déconnecté'));
+    if (g.row < 0) return h('div', { class: 'add-row' }, head, h('div', { class: 'muted' }, 'Non simulable : pas de point de raccordement connu.'));
+    const act = (list) => () => { if (!on) reconnect(g); addGen(list, g.i); };
+    const pre = on ? '' : 'Reconnecter et ajouter';
+    return h('div', { class: 'add-row' }, head,
+      h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
+        h('button', { class: 'btn primary small', disabled: mains.has(g.i), onclick: act('mains') }, mains.has(g.i) ? 'Déjà principal' : on ? 'Ajouter en principal' : pre + ' en principal'),
+        S.compMode === 'chosen' ? h('button', { class: 'btn small', disabled: comps.has(g.i), onclick: act('comps') }, comps.has(g.i) ? 'Déjà en compensation' : on ? 'Ajouter en compensation' : pre + ' en compensation') : null));
+  };
   card.replaceChildren(
     h('div', { class: 'row-between' }, h('div', {}, h('div', { style: 'font-weight:700' }, s.nom), h('div', { class: 'muted', style: 'font-family:var(--mono)' }, `${s.id} · ${s.kv} kV`)),
       h('button', { class: 'icon-btn', 'aria-label': 'Fermer', onclick: () => { S.addCardSub = null; renderAddCard(); } }, '✕')),
-    ...gens.map((g) => h('div', { class: 'add-row' },
-      h('span', { style: 'font:12px var(--mono)' }, `${g.id} · ${SRC[g.src] || g.src} · ${g.pmax} MW`),
-      h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap' },
-        h('button', { class: 'btn primary small', disabled: mains.has(g.i), onclick: () => addGen('mains', g.i) }, mains.has(g.i) ? 'Déjà principal' : 'Ajouter en principal'),
-        S.compMode === 'chosen' ? h('button', { class: 'btn small', disabled: comps.has(g.i), onclick: () => addGen('comps', g.i) }, comps.has(g.i) ? 'Déjà en compensation' : 'Ajouter en compensation') : null))),
-    ...(gens.length ? [] : [h('div', { class: 'muted' }, 'Aucun groupe connecté dans ce poste.')]));
+    ...gens.map(genRowEl),
+    ...(gens.length ? [] : [h('div', { class: 'muted' }, 'Aucun groupe de production dans ce poste.')]));
   card.hidden = false;
 }
 
 /* ------------------------------------------------------------------ simulation : faire varier */
 async function renderVary() {
-  const d = S.data;
-  const total = S.mains.reduce((a, m) => a + (+m.mw || 0), 0);
+  const d = S.data, topoP = topoSum(), E = topoEdits();
+  const okMain = S.mains.filter((m) => genAvail(d.gens[m.g], E)), okComp = S.comps.filter((c) => genAvail(d.gens[c.g], E));
+  const total = okMain.reduce((a, m) => a + (+m.mw || 0), 0);
   const chosen = S.compMode === 'chosen';
-  const wsum = S.comps.reduce((a, c) => a + Math.max(0, +c.w || 0), 0);
-  const weightsOk = !chosen || (S.comps.length > 0 && Math.abs(wsum - 100) < 0.01);
-  const others = d.nG - S.mains.length;
+  const wsum = okComp.reduce((a, c) => a + Math.max(0, +c.w || 0), 0);
+  const weightsOk = !chosen || (okComp.length > 0 && Math.abs(wsum - 100) < 0.01);
+  const { N } = await topoP;
+  const others = N - okMain.length;
+  const offNote = (g) => genAvail(g, E) ? null : h('div', { class: 'msg err' }, 'Déconnecté dans cette topologie : ignoré. ',
+    h('button', { class: 'btn small', onclick: () => { reconnect(g); refresh(); } }, 'Reconnecter'));
+  // pictos : un par poste et par rôle
+  const marks = new Map();
+  const addMark = (g, mw, kind) => { const key = g.sub + kind; const m = marks.get(key) || { sub: g.sub, kind, mw: 0 }; m.mw += mw; marks.set(key, m); };
+  okMain.forEach((m) => addMark(d.gens[m.g], +m.mw || 0, 'main'));
+  if (chosen) okComp.forEach((c) => addMark(d.gens[c.g], -total * (+c.w || 0) / 100, 'comp'));
+  S.marks = [...marks.values()];
+  S.marks.forEach((m) => { if (m.kind === 'comp') m.shift = marks.has(m.sub + 'main'); });
 
   const sliderRow = (value, min, max, step, unit, onset, label) => {
     const r = h('input', { type: 'range', min, max, step, value, 'aria-label': label });
@@ -539,6 +656,7 @@ async function renderVary() {
         h('div', { class: 'row-between' }, h('span', { class: 'id' }, g.id),
           h('span', { class: 'muted', style: 'display:flex;align-items:center;gap:4px' }, genName(g),
             h('button', { class: 'icon-btn', 'aria-label': 'Retirer ' + g.id, onclick: () => { S.mains.splice(i, 1); refresh(); } }, '✕'))),
+        offNote(g),
         sliderRow(m.mw, -g.pmax, g.pmax, 10, 'MW', (v) => { m.mw = v; refresh(); }, 'Variation de ' + g.id)); }),
     S.mains.length ? null : h('div', { class: 'muted' }, 'Ajoutez un groupe avec le bouton ou en cliquant un poste sur la carte.'),
     h('div', { style: 'font-weight:700' }, `Variation totale : ${fmt(total)} MW`));
@@ -558,28 +676,52 @@ async function renderVary() {
             h('span', { style: 'display:flex;align-items:center;gap:4px;font-weight:700' }, `${fmt(-total * (+c.w || 0) / 100)} MW`,
               h('button', { class: 'icon-btn', 'aria-label': 'Retirer ' + g.id, onclick: () => { S.comps.splice(i, 1); refresh(); } }, '✕'))),
           h('div', { class: 'muted' }, genName(g)),
+          offNote(g),
           sliderRow(c.w, 0, 100, 5, '%', (v) => { c.w = Math.max(0, Math.min(100, v)); refresh(); }, 'Pondération de ' + g.id)); }),
       h('div', { class: 'msg ' + (weightsOk ? 'ok' : 'err'), role: weightsOk ? null : 'alert' },
-        !S.comps.length ? 'Erreur : ajoutez au moins un groupe de compensation.'
+        !okComp.length ? 'Erreur : ajoutez au moins un groupe de compensation connecté.'
           : weightsOk ? `Pondérations : 100 %, compensation totale ${fmt(-total)} MW.` : `Erreur : les pondérations totalisent ${wsum.toLocaleString('fr-FR')} % au lieu de 100 %.`));
   }
   const resBox = h('div', { style: 'display:flex;flex-direction:column;gap:8px' }, h('h2', {}, 'Lignes les plus impactées'));
   simuShell(h('div', { class: 'side-body' }, mainsBox, compBox, resBox));
 
-  if (!weightsOk || !S.mains.length) {
-    resBox.append(h('div', { class: 'note' }, !S.mains.length ? 'Aucun groupe principal.' : 'Le calcul reprendra quand les pondérations feront 100 %.'));
-    renderLegend(); return;
+  if (!weightsOk || !okMain.length) {
+    resBox.append(h('div', { class: 'note' }, !okMain.length ? 'Aucun groupe principal connecté.' : 'Le calcul reprendra quand les pondérations feront 100 %.'));
+    renderLegend(); styleLines(); styleSubs(); return;
   }
   resBox.append(h('div', { class: 'muted' }, 'Calcul…'));
-  const mainRows = await Promise.all(S.mains.map((m) => genRow(m.g)));
-  const compRows = chosen ? await Promise.all(S.comps.map((c) => genRow(c.g))) : [];
   const sc = d.scale, nL = d.nL, dp = new Float64Array(nL);
+  let mainRows, compRows, sum, nAll = N, srvNote = null;
+  if (useServer()) {
+    try {
+      const ids = [...okMain, ...(chosen ? okComp : [])].map((x) => d.gens[x.g].id);
+      const [res, map] = await Promise.all([api('rows', { edits: editList(), gens: ids }), serverLineMap()]);
+      const flat = b64i16(res.rows), L = res.lines, byGen = new Map();
+      res.gens.forEach((id, k) => { const row = new Int16Array(nL); for (let j = 0; j < L; j++) if (map[j] >= 0) row[map[j]] = flat[k * L + j]; byGen.set(id, row); });
+      const zero = new Int16Array(nL), lost = ids.filter((id) => !byGen.has(id));
+      mainRows = okMain.map((m) => byGen.get(d.gens[m.g].id) || zero);
+      compRows = chosen ? okComp.map((c) => byGen.get(d.gens[c.g].id) || zero) : [];
+      sum = new Float64Array(nL); res.mean.forEach((v, j) => { if (map[j] >= 0) sum[map[j]] = v * res.n_conn; });
+      nAll = res.n_conn;
+      srvNote = h('div', { class: 'msg ok' }, `PTDF recalculées par le serveur sur la topologie modifiée (${res.n_conn.toLocaleString('fr-FR')} groupes connectés).`,
+        lost.length ? ` Non connectés après les manœuvres, donc sans effet : ${lost.join(', ')}.` : '',
+        res.failed.length ? ` Modifications non appliquées : ${res.failed.join(', ')}.` : '');
+    } catch (err) {
+      srvNote = h('div', { class: 'msg err' }, `Recalcul serveur indisponible (${err.message}) : PTDF du snapshot d'origine.`);
+    }
+  }
+  if (!mainRows) {
+    sum = (await topoP).sum;
+    mainRows = await Promise.all(okMain.map((m) => genRow(d.gens[m.g].row)));
+    compRows = chosen ? await Promise.all(okComp.map((c) => genRow(d.gens[c.g].row))) : [];
+  }
+  const othersN = Math.max(1, nAll - okMain.length);
   for (let j = 0; j < nL; j++) {
     let s = 0, sm = 0;
-    for (let k = 0; k < mainRows.length; k++) { const p = mainRows[k][j] / sc; s += (+S.mains[k].mw || 0) * p; sm += p; }
+    for (let k = 0; k < mainRows.length; k++) { const p = mainRows[k][j] / sc; s += (+okMain[k].mw || 0) * p; sm += p; }
     let comp = 0;
-    if (chosen) for (let k = 0; k < compRows.length; k++) comp += (+S.comps[k].w / 100) * compRows[k][j] / sc;
-    else comp = (d.sum[j] - sm) / Math.max(1, others);
+    if (chosen) for (let k = 0; k < compRows.length; k++) comp += (+okComp[k].w / 100) * compRows[k][j] / sc;
+    else comp = (sum[j] - sm) / othersN;
     dp[j] = s - total * comp;
   }
   // facteur coloré : variation / limite thermique (ou / 1000 MW si limite inconnue)
@@ -592,6 +734,7 @@ async function renderVary() {
     h('td', { class: 'id' }, l.id), h('td', {}, l.kv), h('td', { class: 'num' }, fmt(dp[l.ptdf])),
     h('td', { class: 'num' }, chip(F[l.ptdf] / mx, l.cap ? fmt(100 * F[l.ptdf], 1) + ' %' : 'n.c.')))));
   resBox.lastChild.remove();
+  if (srvNote) resBox.append(srvNote);
   resBox.append(h('div', { style: 'overflow-x:auto' }, h('table', { class: 't' },
     h('thead', {}, h('tr', {}, h('th', {}, 'Ligne'), h('th', {}, 'kV'), h('th', { class: 'num' }, 'ΔP (MW)'), h('th', { class: 'num' }, 'Δ charge'))), tbody)),
   h('div', { class: 'muted' }, 'Δ charge : variation du transit rapportée à la limite thermique permanente, sens côté 1 → côté 2. Cliquez une ligne pour la situer sur la carte.'));
@@ -606,18 +749,6 @@ function focusLine(i) {
 /* ------------------------------------------------------------------ simulation : ligne */
 async function renderLine(fit) {
   const d = S.data;
-  if (S.lineSel === null) {
-    // ligne par défaut : une 400 kV maillée (influence non nulle et pas en antenne d'un seul groupe)
-    const t = d.subById.get('TAVEL');
-    const cands = d.ptdfLines.filter((l) => l.kv === 400).sort((a, b) => (t && (b.a === t.i || b.b === t.i)) - (t && (a.a === t.i || a.b === t.i)));
-    for (const c of cands.slice(0, 40)) {
-      const col = await lineCol(c.ptdf); let mx = 0;
-      for (let g = 0; g < col.length; g++) mx = Math.max(mx, Math.abs(col[g]));
-      if (mx > 0 && mx < 0.9 * d.scale) { S.lineSel = c.i; break; }
-    }
-    if (S.lineSel === null) S.lineSel = d.ptdfLines[0].i;
-  }
-  const l = d.lines[S.lineSel];
   const input = h('input', { type: 'search', placeholder: 'Code de ligne ou nom de poste', autocomplete: 'off' });
   const hits = h('div', { style: 'display:flex;flex-direction:column;gap:4px' });
   input.addEventListener('input', () => {
@@ -627,33 +758,57 @@ async function renderLine(fit) {
       .sort((a, b) => b.kv - a.kv).slice(0, 8)
       .forEach((x) => hits.append(h('button', { class: 'gen-hit', onclick: () => { S.lineSel = x.i; refresh(true); } }, h('span', {}, x.id), h('span', { class: 'muted' }, `${x.kv} kV · ${d.subs[x.a].nom} → ${d.subs[x.b].nom}`))));
   });
+  const picker = h('div', { style: 'display:flex;flex-direction:column;gap:4px' }, h('label', { class: 'field-label' }, 'Choisir une ligne (ou cliquez-la sur la carte)'), input, hits);
+  const help = h('div', { class: 'muted' }, 'Chaque groupe varie seul de +100 MW, compensé uniformément par tous les autres groupes de production connectés. Rouge : le transit augmente (sens côté 1 → côté 2) ; bleu : il diminue.');
+  if (S.lineSel === null) {
+    S.subFactors = null; S.lineScaleMW = 0;
+    simuShell(h('div', { class: 'side-body' }, picker, h('div', { class: 'note' }, 'Aucune ligne sélectionnée. Cliquez une ligne sur la carte ou cherchez-la ci-dessus.'), help));
+    renderLegend(); return;
+  }
+  const l = d.lines[S.lineSel];
   const res = h('div', { class: 'muted' }, 'Calcul…');
-  simuShell(h('div', { class: 'side-body' },
-    h('div', { style: 'display:flex;flex-direction:column;gap:4px' }, h('label', { class: 'field-label' }, 'Choisir une ligne (ou cliquez-la sur la carte)'), input, hits),
-    h('div', {}, h('h2', {}, 'Ligne étudiée : ', h('span', { style: 'font-family:var(--mono)' }, l.id)),
+  simuShell(h('div', { class: 'side-body' }, picker,
+    h('div', { style: 'display:flex;flex-direction:column;gap:4px' },
+      h('div', { class: 'row-between' }, h('h2', {}, 'Ligne étudiée : ', h('span', { style: 'font-family:var(--mono)' }, l.id)),
+        h('button', { class: 'btn small', onclick: () => { S.lineSel = null; fitFrance(); refresh(); } }, 'Retirer la ligne')),
       h('div', { class: 'note' }, `${l.kv} kV, ${d.subs[l.a].nom} → ${d.subs[l.b].nom}${l.cap ? `, limite thermique ${l.cap.toLocaleString('fr-FR')} MW` : ''}`)),
-    res,
-    h('div', { class: 'muted' }, 'Chaque groupe varie seul de +100 MW, compensé uniformément par tous les autres groupes de production. Rouge : le transit augmente (sens côté 1 → côté 2) ; bleu : il diminue.')));
-  const col = await lineCol(l.ptdf);
+    res, help));
+  const sc = d.scale;
+  let v = null, srvNote = null;
+  if (useServer()) {
+    try {
+      const res = await api('col', { edits: editList(), line: l.id });
+      const colS = b64i16(res.col), sum = res.mean * res.n_conn, N = res.n_conn;
+      v = new Map();
+      res.gens.forEach((id, k) => { const g = d.genById.get(id); if (g) { const p = colS[k] / sc; v.set(g.i, p - (sum - p) / (N - 1)); } });
+      srvNote = h('div', { class: 'msg ok' }, `PTDF recalculées par le serveur sur la topologie modifiée (${N.toLocaleString('fr-FR')} groupes connectés).`);
+    } catch (err) {
+      srvNote = h('div', { class: 'msg err' }, `Recalcul serveur indisponible (${err.message}) : PTDF du snapshot d'origine.`);
+    }
+  }
+  if (!v) {
+    const [col, { sum: sumAll, N, E }] = await Promise.all([lineCol(l.ptdf), topoSum()]);
+    const sum = sumAll[l.ptdf];
+    v = new Map(d.gens.filter((g) => genAvail(g, E)).map((g) => { const p = col[g.row] / sc; return [g.i, p - (sum - p) / (N - 1)]; }));
+  }
   if (S.mode !== 'simu' || S.sub !== 'line' || d.lines[S.lineSel] !== l) return;
-  const N = d.nG, sum = d.sum[l.ptdf], sc = d.scale;
-  const v = new Float64Array(N);
-  for (let g = 0; g < N; g++) { const p = col[g] / sc; v[g] = p - (sum - p) / (N - 1); }
-  const order = Array.from(v.keys()).sort((a, b) => Math.abs(v[b]) - Math.abs(v[a]));
-  if (Math.abs(v[order[0]]) < 1e-4) {
+  const avail = [...v.keys()].map((i) => d.gens[i]);
+  const order = avail.map((g) => g.i).sort((a, b) => Math.abs(v.get(b)) - Math.abs(v.get(a)));
+  if (srvNote) res.before(srvNote);
+  if (!order.length || Math.abs(v.get(order[0])) < 1e-4) {
     res.replaceWith(h('div', { class: 'msg err' }, 'Aucun groupe n\'influence cette ligne : elle est en antenne (elle n\'alimente que des consommations) ou isolée du reste du réseau.'));
     S.subFactors = new Map(); renderLegend(); styleLines(); styleSubs(); return;
   }
-  const mx = Math.max(0.005, Math.abs(v[order[0]]));
+  const mx = Math.max(0.005, Math.abs(v.get(order[0])));
   const SF = new Map();
-  order.slice(0, 300).forEach((g) => { const s = d.gens[g].sub, x = v[g] / mx; if (!SF.has(s) || Math.abs(x) > Math.abs(SF.get(s))) SF.set(s, x); });
+  order.slice(0, 300).forEach((g) => { const s = d.gens[g].sub, x = v.get(g) / mx; if (!SF.has(s) || Math.abs(x) > Math.abs(SF.get(s))) SF.set(s, x); });
   S.subFactors = SF; S.lineScaleMW = mx;
   const top = order.slice(0, 20);
   res.replaceWith(h('div', { style: 'overflow-x:auto' }, h('table', { class: 't' },
     h('thead', {}, h('tr', {}, h('th', {}, 'Groupe'), h('th', {}, 'Poste'), h('th', { class: 'num' }, 'MW sur la ligne pour +100 MW'))),
     h('tbody', {}, ...top.map((g) => { const G = d.gens[g];
       return h('tr', { onclick: () => { const s = d.subs[G.sub]; setView({ x: s.x - 40, y: s.y - 40, w: 80, h: 80 }); }, title: genName(G) },
-        h('td', { class: 'id' }, G.id), h('td', { style: 'font-size:12px' }, d.subs[G.sub].nom), h('td', { class: 'num' }, chip(v[g] / mx, fmt(100 * v[g], 1)))); })))));
+        h('td', { class: 'id' }, G.id), h('td', { style: 'font-size:12px' }, d.subs[G.sub].nom), h('td', { class: 'num' }, chip(v.get(g) / mx, fmt(100 * v.get(g), 1)))); })))));
   // vue : la ligne et tous les groupes influents du tableau
   if (fit) {
     const pts = [d.subs[l.a], d.subs[l.b], ...top.map((g) => d.subs[d.gens[g].sub])];
@@ -674,12 +829,16 @@ function renderLegend() {
     L.replaceChildren(...[h('b', {}, 'Δ charge des lignes'),
       ok && h('div', { class: 'ramp' }),
       ok && h('div', { class: 'ramp-labels' }, h('span', {}, fmt(-100 * S.lineScale) + ' %'), h('span', {}, '0'), h('span', {}, fmt(100 * S.lineScale) + ' %')),
-      h('div', {}, ok ? 'Rouge : hausse du transit, bleu : baisse. Cliquez un poste pour y ajouter des groupes.' : 'Pas de calcul en cours.'), kvKey].filter(Boolean));
+      h('div', {}, ok ? 'Rouge : hausse du transit, bleu : baisse. Cliquez un poste pour y ajouter des groupes.' : 'Pas de calcul en cours.'),
+      S.marks.length && h('div', { style: 'display:flex;gap:12px;align-items:center;flex-wrap:wrap' },
+        h('span', {}, h('span', { style: 'display:inline-block;width:12px;height:12px;border-radius:50%;background:#de2048;border:1.5px solid #15253c;vertical-align:middle;margin-right:4px' }), 'groupe principal'),
+        S.compMode === 'chosen' && h('span', {}, h('span', { style: 'display:inline-block;width:10px;height:10px;transform:rotate(45deg);background:#2964a0;border:1.5px solid #15253c;vertical-align:middle;margin-right:6px' }), 'compensation')),
+      kvKey].filter(Boolean));
   } else {
     const mx = S.lineScaleMW || 0;
-    L.replaceChildren(h('b', {}, 'Influence sur la ligne étudiée'),
-      h('div', { class: 'ramp' }), h('div', { class: 'ramp-labels' }, h('span', {}, fmt(-100 * mx) + ' MW'), h('span', {}, '0'), h('span', {}, fmt(100 * mx) + ' MW')),
-      h('div', {}, 'Postes colorés selon les MW induits sur la ligne pour +100 MW produits. Cliquez une ligne pour l\'étudier.'), kvKey);
+    L.replaceChildren(...[h('b', {}, 'Influence sur la ligne étudiée'),
+      mx && h('div', { class: 'ramp' }), mx && h('div', { class: 'ramp-labels' }, h('span', {}, fmt(-100 * mx) + ' MW'), h('span', {}, '0'), h('span', {}, fmt(100 * mx) + ' MW')),
+      h('div', {}, mx ? 'Postes colorés selon les MW induits sur la ligne pour +100 MW produits.' : 'Cliquez une ligne sur la carte pour voir les groupes qui l\'influencent.'), kvKey].filter(Boolean));
   }
 }
 

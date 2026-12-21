@@ -144,16 +144,43 @@ def build_snapshot(path: str, out: Path, work: Path, osm: pd.DataFrame, odre: pd
 
     g = n.get_generators(all_attributes=True)
     g["sub"] = g.voltage_level_id.map(vl.substation_id)
-    gens = g[g.connected & (g.max_p >= 1) & g["sub"].isin(sidx)]
-    gen_ids = gens.index.tolist()
+    # Groupes : connectés (ligne propre de la matrice) et déconnectés, pour pouvoir les reconnecter.
+    # Un groupe déconnecté reprend la ligne d'un groupe connecté du même niveau de tension, sinon celle
+    # d'un jeu de barres de ce niveau de tension (injection au même endroit en courant continu).
+    gens = g[(g.max_p >= 1) & g["sub"].isin(sidx)]
+    conn = gens[gens.connected]
+    gen_ids = conn.index.tolist()
+    variables = list(gen_ids)
+    row = {gid: i for i, gid in enumerate(gen_ids)}
+    best_in_vl = conn.sort_values("max_p", ascending=False).groupby("voltage_level_id").head(1)
+    best_in_vl = dict(zip(best_in_vl.voltage_level_id, best_in_vl.index))
+    bb = n.get_busbar_sections(all_attributes=True)
+    bb = bb[bb.connected]
+    if "bus_id" in bb:
+        bb = bb[bb.bus_id.notna() & (bb.bus_id != "")]
+    bb_in_vl = bb.groupby("voltage_level_id").head(1)
+    bb_in_vl = dict(zip(bb_in_vl.voltage_level_id, bb_in_vl.index))
+    for gid, r in gens[~gens.connected].iterrows():
+        proxy = best_in_vl.get(r.voltage_level_id)
+        if proxy is not None:
+            row[gid] = row[proxy]
+            continue
+        bid = bb_in_vl.get(r.voltage_level_id)
+        if bid is None:
+            row[gid] = -1
+            continue
+        if bid not in row:
+            row[bid] = len(variables)
+            variables.append(bid)
+        row[gid] = row[bid]
     mon = li[li.on].index.tolist()
 
     # PTDF : un seul nœud bilan ; tout transfert équilibré en est indépendant
     fill_ssh(n)
     a = ps.create_dc_analysis()
-    a.add_branch_flow_factor_matrix(mon, gen_ids, "m")
+    a.add_branch_flow_factor_matrix(mon, variables, "m")
     m = a.run(n, parameters=lf.Parameters(distributed_slack=False)).get_branch_flows_sensitivity_matrix("m")
-    m = m.loc[gen_ids, mon].to_numpy()
+    m = m.loc[variables, mon].to_numpy()
     m = np.nan_to_num(m)
     q = np.clip(np.round(m * SCALE), -32767, 32767).astype("<i2")
     for i in range(q.shape[0]):
@@ -161,18 +188,19 @@ def build_snapshot(path: str, out: Path, work: Path, osm: pd.DataFrame, odre: pd
     qt = np.ascontiguousarray(q.T)
     for j in range(qt.shape[0]):
         (dest / "ptdf" / "l" / f"{j}.bin").write_bytes(qt[j].tobytes())
-    col_sum = q.astype(np.float64).sum(axis=0) / SCALE
+    col_sum = q[: len(gen_ids)].astype(np.float64).sum(axis=0) / SCALE  # groupes connectés seulement
 
     lpos = {l: j for j, l in enumerate(mon)}
     out_lines = [[lid, sidx[r.s1], sidx[r.s2], int(r.kv), int(bool(r.on)),
                   None if pd.isna(cap.get(lid)) else int(cap[lid]), lpos.get(lid, -1)]
                  for lid, r in li.iterrows()]
-    out_gens = [[gid, sidx[r["sub"]], r.energy_source, round(float(r.max_p))] for gid, r in gens.iterrows()]
+    out_gens = [[gid, sidx[r["sub"]], r.energy_source, round(float(r.max_p)), int(bool(r.connected)), row[gid],
+                 r.voltage_level_id] for gid, r in gens.iterrows()]
 
     base = {"key": key, "label": label, "file": path, "scale": SCALE,
             "subs_fields": ["id", "nom", "x", "y", "kv", "osm", "dep", "region"], "subs": out_subs,
             "lines_fields": ["id", "a", "b", "kv", "on", "cap", "ptdf"], "lines": out_lines,
-            "gens_fields": ["id", "sub", "src", "pmax"], "gens": out_gens,
+            "gens_fields": ["id", "sub", "src", "pmax", "on", "row", "vl"], "gens": out_gens,
             "ptdf_sum": [round(float(v), 4) for v in col_sum]}
     (dest / "base.json").write_text(json.dumps(base, separators=(",", ":"), ensure_ascii=False))
 
@@ -217,7 +245,7 @@ def build_snapshot(path: str, out: Path, work: Path, osm: pd.DataFrame, odre: pd
         with gzip.open(dest / "subs" / f"{sidx[s]}.json.gz", "wt", encoding="utf-8") as fh:
             json.dump(detail, fh, separators=(",", ":"), ensure_ascii=False)
     return {"key": key, "label": label, "file": path, "subs": len(out_subs), "lines": len(out_lines),
-            "gens": len(out_gens)}
+            "gens": len(gen_ids)}
 
 
 def main(argv: list[str] | None = None) -> None:
