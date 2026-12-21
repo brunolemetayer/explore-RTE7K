@@ -5,7 +5,7 @@ name: Site d'exploration (GitHub Pages)
 on:
   push:
     branches: [main]
-    paths: ["site/**", "rte7k/**", "assets/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", "rte7k/site_build.py", "rte7k/sensitivity.py", "rte7k/geo.py", "rte7k/data.py", "assets/**", ".github/workflows/pages.yml"]
   workflow_dispatch:
     inputs:
       snapshots:
@@ -43,6 +43,14 @@ jobs:
         env:
           SNAPSHOTS: ${{ github.event.inputs.snapshots }}
         run: python -m rte7k.site_build --out site --work /tmp/rte7000 ${SNAPSHOTS:-$DEFAULT_SNAPSHOTS}
+      - name: Adresse de l'API de recalcul (variable de dépôt RTE7K_API, facultative)
+        env:
+          RTE7K_API: ${{ vars.RTE7K_API }}
+        run: |
+          if [ -n "$RTE7K_API" ]; then
+            printf "window.RTE7K_API = '%s';\n" "${RTE7K_API%/}" > site/config.js
+          fi
+          cat site/config.js
       - run: du -sh site/data/*
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

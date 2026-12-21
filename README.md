@@ -66,3 +66,24 @@ avec une autre liste de snapshots. Il faut d'abord activer Pages : Settings > Pa
 Limites : les modifications de topologie sont visuelles (les sensibilités restent celles du snapshot
 d'origine), et les lignes en antenne n'ont aucune influence en DC. Sources des fichiers de `assets/` :
 positions OpenStreetMap (ODbL), noms des postes ODRE (Licence Ouverte), contours Natural Earth.
+
+## API de recalcul après reconfiguration (Railway)
+
+`server/app.py` (FastAPI + PyPowsybl) recalcule ce que le site ne peut pas précalculer quand la
+topologie est modifiée (organes de coupure, départs) : PTDF des groupes choisis et moyenne de tous les
+groupes connectés (`POST /api/<snapshot>/rows`), PTDF de tous les groupes sur une ligne
+(`POST /api/<snapshot>/col`), schéma unifilaire régénéré (`POST /api/<snapshot>/sld/<poste>`).
+Chaque requête applique les modifications sur une variante IIDM temporaire, environ 1 s par calcul
+une fois le snapshot chargé (4 s au premier appel). Les snapshots sont téléchargés depuis Hugging Face
+à la demande et gardés en mémoire (2 au plus, variable `RTE7K_MAX_NETWORKS`).
+
+En local : `pip install -r server/requirements.txt && uvicorn server.app:app --port 8000`.
+
+Sur Railway :
+1. Donner à l'app GitHub de Railway l'accès à ce dépôt, puis créer un service « Deploy from GitHub repo ».
+   `railway.json` et le `Dockerfile` à la racine sont pris en compte automatiquement.
+2. Prévoir au moins 2 Go de mémoire. Facultatif : `RTE7K_CORS=https://brunolemetayer.github.io`
+   pour n'accepter que le site.
+3. Settings > Networking > « Generate Domain », puis dans GitHub : Settings > Secrets and variables >
+   Actions > onglet Variables > `RTE7K_API` = l'URL Railway (sans / final). Relancer le workflow Pages :
+   le site appelle alors l'API dès que la topologie diffère du snapshot.

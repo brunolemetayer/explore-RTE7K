@@ -100,7 +100,7 @@ async function loadSnapshot(key, first) {
   $('snapLabel').textContent = `Snapshot du ${d.label} · ${d.subs.length.toLocaleString('fr-FR')} postes, ${d.lines.length.toLocaleString('fr-FR')} lignes, ${d.nConn.toLocaleString('fr-FR')} groupes connectés`;
   // remise à zéro complète : topologie, variantes, simulation, vue
   S.sel = (d.subById.get('TAVEL') || d.subs.reduce((a, b) => (b.kv > a.kv ? b : a))).i;
-  S.variants = []; S.topoSel = 'current'; S.sldZoom = 1; S.marks = [];
+  S.variants = []; S.topoSel = 'current'; S.sldZoom = 1; S.marks = []; S.sldSrv = null; S.srvLines = null;
   S.mains = []; S.comps = []; S.compMode = 'uniform'; S.adding = null; S.addCardSub = null;
   S.lineSel = null; S.highlight = null; S.lineFactors = null; S.subFactors = null; S.dp = null;
   if (first) {   // exemple à l'ouverture du site
@@ -141,6 +141,25 @@ async function topoSum() {
   }
   return { sum, N, E };
 }
+/* API de recalcul (server/app.py), utilisée dès que la topologie diffère du snapshot */
+const API = (window.RTE7K_API || '').replace(/\/+$/, '');
+const useServer = () => !!API && topoEdits().size > 0;
+const b64i16 = (str) => { const bin = atob(str), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Int16Array(u.buffer); };
+async function api(path, body) {
+  const r = await fetch(`${API}/api/${S.snap}/${path}`, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+  if (!r.ok) throw new Error(`serveur : ${r.status} ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+async function serverLineMap() {   // indice serveur -> indice PTDF du site
+  if (!S.srvLines || S.srvLines.key !== S.snap) {
+    const { lines } = await api('lines');
+    const d = S.data, byId = new Map(d.ptdfLines.map((l) => [l.id, l.ptdf]));
+    S.srvLines = { key: S.snap, map: lines.map((id) => (byId.has(id) ? byId.get(id) : -1)) };
+  }
+  return S.srvLines.map;
+}
+const editList = () => [...topoEdits().entries()];
+
 function reconnect(g) {
   const k = genKey(g);
   if (g.on) S.edits.delete(k); else S.edits.set(k, true);
@@ -233,7 +252,7 @@ function styleLines() {
     const e = M.lineEls[i];
     if (!lineVisible(l)) { e.setAttribute('display', 'none'); return; }
     e.removeAttribute('display');
-    let color = KV_COLOR[l.kv] || '#a1a1a0', op = 1, w = KV_WIDTH[l.kv] || 0.6;
+    let color = KV_COLOR[l.kv] || '#a1a1a0', op = 0.55, w = KV_WIDTH[l.kv] || 0.6;
     if (simu) { color = '#b5b4b3'; op = 0.2; }
     if (simu && S.sub === 'vary' && F && l.ptdf >= 0) {
       const c = divColor(F[l.ptdf] / S.lineScale);
@@ -421,6 +440,13 @@ async function renderExplore() {
         h('div', { style: 'display:flex;gap:6px;align-items:center' }, swInfo,
           h('button', { class: 'zoom-btn btn small', 'aria-label': 'Réduire le schéma', onclick: () => { S.sldZoom = Math.max(0.4, S.sldZoom / 1.25); sizeSld(sldBox); } }, '−'),
           h('button', { class: 'btn small', 'aria-label': 'Agrandir le schéma', onclick: () => { S.sldZoom = Math.min(3, S.sldZoom * 1.25); sizeSld(sldBox); } }, '+'))),
+      API ? h('div', { class: 'row-between' },
+        h('span', { class: 'muted', id: 'sldSrvInfo' }, S.sldSrv && S.sldSrv.sub === s.id ? 'Schéma recalculé par le serveur avec vos modifications.' : 'Schéma du snapshot ; les modifications sont signalées en bleu.'),
+        h('button', { class: 'btn small', onclick: async (e) => {
+          e.target.disabled = true; e.target.textContent = 'Calcul…';
+          try { const r = await api(`sld/${encodeURIComponent(s.id)}`, { edits: [...S.edits.entries()] }); S.sldSrv = { sub: s.id, svg: r.svg, sw: r.sw }; }
+          catch (err) { $('sldSrvInfo').textContent = 'Serveur indisponible : ' + err.message; e.target.disabled = false; e.target.textContent = 'Recalculer le schéma'; return; }
+          renderExplore(); } }, 'Recalculer le schéma')) : null,
       sldBox,
       h('div', { class: 'note' }, 'Cliquez un disjoncteur ou un sectionneur sur le schéma pour l\'ouvrir ou le fermer. Un organe modifié est surligné en bleu.')),
   );
@@ -431,7 +457,7 @@ async function renderExplore() {
   const bar = h('div', { class: 'save-bar' },
     h('div', { class: 'row-between' }, pending,
       h('div', { style: 'display:flex;gap:8px' },
-        h('button', { class: 'btn', onclick: () => { S.edits.clear(); renderExplore(); } }, 'Annuler'),
+        h('button', { class: 'btn', onclick: () => { S.edits.clear(); S.sldSrv = null; renderExplore(); } }, 'Annuler'),
         h('button', { class: 'btn primary', onclick: saveVariant }, 'Enregistrer la variante'))),
     variants);
   side.replaceChildren(head, body, bar);
@@ -445,23 +471,32 @@ async function renderExplore() {
 
   let det;
   try {
-    if (!S.detail || S.detail.i !== S.sel) S.detail = Object.assign(JSON.parse(await fetchMaybeGz(`data/${S.snap}/subs/${S.sel}.json.gz`)), { i: S.sel });
+    if (!S.detail || S.detail.i !== S.sel) {
+      S.detail = Object.assign(JSON.parse(await fetchMaybeGz(`data/${S.snap}/subs/${S.sel}.json.gz`)), { i: S.sel });
+      // état d'origine des organes, lu dans le schéma du snapshot
+      S.detail.origByEq = {};
+      if (S.detail.svg) {
+        const doc = new DOMParser().parseFromString(S.detail.svg, 'image/svg+xml');
+        for (const [nodeId, [eq]] of Object.entries(S.detail.sw)) { const el = doc.getElementById(nodeId); if (el) S.detail.origByEq[eq] = !el.classList.contains('sld-open'); }
+      }
+    }
     det = S.detail;
   } catch (err) { sldBox.replaceChildren(h('div', { class: 'muted', style: 'padding:12px' }, 'Schéma indisponible.')); return; }
   if (S.sel !== s.i || S.mode !== 'explore') return;
 
   // schéma unifilaire : SVG produit par PyPowsybl, organes rendus cliquables
-  if (det.svg) {
-    sldBox.innerHTML = det.svg;
+  const shown = S.sldSrv && S.sldSrv.sub === s.id ? S.sldSrv : det;
+  if (shown.svg) {
+    sldBox.innerHTML = shown.svg;
     const svg = sldBox.querySelector('svg');
     svg.dataset.w = svg.width.baseVal.value || svg.viewBox.baseVal.width; svg.dataset.h = svg.height.baseVal.value || svg.viewBox.baseVal.height;
     sizeSld(sldBox);
     let nOpen = 0, nAll = 0;
-    for (const [nodeId, [eq, kind]] of Object.entries(det.sw)) {
+    for (const [nodeId, [eq, kind]] of Object.entries(shown.sw)) {
       const el = svg.getElementById ? svg.getElementById(nodeId) : sldBox.querySelector('#' + CSS.escape(nodeId));
       if (!el) continue;
       nAll++;
-      const orig = !el.classList.contains('sld-open');
+      const orig = eq in det.origByEq ? det.origByEq[eq] : !el.classList.contains('sld-open');
       if (!orig) nOpen++;
       const key = editKey(s.id, 'sw', eq);
       el.classList.add('sld-switch');
@@ -531,7 +566,8 @@ function simuShell(content) {
     ...S.variants.map((v, i) => h('option', { value: String(i) }, v.label)));
   topo.value = S.topoSel;
   const band = h('div', { class: 'info-band' }, h('label', { for: 'topo', style: 'font-weight:700' }, 'Topologie'), topo,
-    h('span', {}, 'Les groupes connectés ou déconnectés dans l\'exploration sont pris en compte. Les PTDF restent celles du snapshot : les manœuvres d\'organes ne les modifient pas encore.'));
+    h('span', {}, API ? 'Topologie modifiée : les PTDF sont recalculées par le serveur (organes et départs). Topologie d\'origine : PTDF précalculées.'
+      : 'Les groupes connectés ou déconnectés dans l\'exploration sont pris en compte. Les PTDF restent celles du snapshot : sans serveur de recalcul, les manœuvres d\'organes ne les modifient pas.'));
   side.replaceChildren(tabs, band, content);
 }
 const genName = (g) => { const d = S.data, s = d.subs[g.sub]; return `${s.nom} · ${SRC[g.src] || g.src} · ${g.pmax} MW`; };
@@ -654,16 +690,38 @@ async function renderVary() {
     renderLegend(); styleLines(); styleSubs(); return;
   }
   resBox.append(h('div', { class: 'muted' }, 'Calcul…'));
-  const { sum } = await topoP;
-  const mainRows = await Promise.all(okMain.map((m) => genRow(d.gens[m.g].row)));
-  const compRows = chosen ? await Promise.all(okComp.map((c) => genRow(d.gens[c.g].row))) : [];
   const sc = d.scale, nL = d.nL, dp = new Float64Array(nL);
+  let mainRows, compRows, sum, nAll = N, srvNote = null;
+  if (useServer()) {
+    try {
+      const ids = [...okMain, ...(chosen ? okComp : [])].map((x) => d.gens[x.g].id);
+      const [res, map] = await Promise.all([api('rows', { edits: editList(), gens: ids }), serverLineMap()]);
+      const flat = b64i16(res.rows), L = res.lines, byGen = new Map();
+      res.gens.forEach((id, k) => { const row = new Int16Array(nL); for (let j = 0; j < L; j++) if (map[j] >= 0) row[map[j]] = flat[k * L + j]; byGen.set(id, row); });
+      const zero = new Int16Array(nL), lost = ids.filter((id) => !byGen.has(id));
+      mainRows = okMain.map((m) => byGen.get(d.gens[m.g].id) || zero);
+      compRows = chosen ? okComp.map((c) => byGen.get(d.gens[c.g].id) || zero) : [];
+      sum = new Float64Array(nL); res.mean.forEach((v, j) => { if (map[j] >= 0) sum[map[j]] = v * res.n_conn; });
+      nAll = res.n_conn;
+      srvNote = h('div', { class: 'msg ok' }, `PTDF recalculées par le serveur sur la topologie modifiée (${res.n_conn.toLocaleString('fr-FR')} groupes connectés).`,
+        lost.length ? ` Non connectés après les manœuvres, donc sans effet : ${lost.join(', ')}.` : '',
+        res.failed.length ? ` Modifications non appliquées : ${res.failed.join(', ')}.` : '');
+    } catch (err) {
+      srvNote = h('div', { class: 'msg err' }, `Recalcul serveur indisponible (${err.message}) : PTDF du snapshot d'origine.`);
+    }
+  }
+  if (!mainRows) {
+    sum = (await topoP).sum;
+    mainRows = await Promise.all(okMain.map((m) => genRow(d.gens[m.g].row)));
+    compRows = chosen ? await Promise.all(okComp.map((c) => genRow(d.gens[c.g].row))) : [];
+  }
+  const othersN = Math.max(1, nAll - okMain.length);
   for (let j = 0; j < nL; j++) {
     let s = 0, sm = 0;
     for (let k = 0; k < mainRows.length; k++) { const p = mainRows[k][j] / sc; s += (+okMain[k].mw || 0) * p; sm += p; }
     let comp = 0;
     if (chosen) for (let k = 0; k < compRows.length; k++) comp += (+okComp[k].w / 100) * compRows[k][j] / sc;
-    else comp = (sum[j] - sm) / Math.max(1, others);
+    else comp = (sum[j] - sm) / othersN;
     dp[j] = s - total * comp;
   }
   // facteur coloré : variation / limite thermique (ou / 1000 MW si limite inconnue)
@@ -676,6 +734,7 @@ async function renderVary() {
     h('td', { class: 'id' }, l.id), h('td', {}, l.kv), h('td', { class: 'num' }, fmt(dp[l.ptdf])),
     h('td', { class: 'num' }, chip(F[l.ptdf] / mx, l.cap ? fmt(100 * F[l.ptdf], 1) + ' %' : 'n.c.')))));
   resBox.lastChild.remove();
+  if (srvNote) resBox.append(srvNote);
   resBox.append(h('div', { style: 'overflow-x:auto' }, h('table', { class: 't' },
     h('thead', {}, h('tr', {}, h('th', {}, 'Ligne'), h('th', {}, 'kV'), h('th', { class: 'num' }, 'ΔP (MW)'), h('th', { class: 'num' }, 'Δ charge'))), tbody)),
   h('div', { class: 'muted' }, 'Δ charge : variation du transit rapportée à la limite thermique permanente, sens côté 1 → côté 2. Cliquez une ligne pour la situer sur la carte.'));
@@ -714,12 +773,28 @@ async function renderLine(fit) {
         h('button', { class: 'btn small', onclick: () => { S.lineSel = null; fitFrance(); refresh(); } }, 'Retirer la ligne')),
       h('div', { class: 'note' }, `${l.kv} kV, ${d.subs[l.a].nom} → ${d.subs[l.b].nom}${l.cap ? `, limite thermique ${l.cap.toLocaleString('fr-FR')} MW` : ''}`)),
     res, help));
-  const [col, { sum: sumAll, N, E }] = await Promise.all([lineCol(l.ptdf), topoSum()]);
+  const sc = d.scale;
+  let v = null, srvNote = null;
+  if (useServer()) {
+    try {
+      const res = await api('col', { edits: editList(), line: l.id });
+      const colS = b64i16(res.col), sum = res.mean * res.n_conn, N = res.n_conn;
+      v = new Map();
+      res.gens.forEach((id, k) => { const g = d.genById.get(id); if (g) { const p = colS[k] / sc; v.set(g.i, p - (sum - p) / (N - 1)); } });
+      srvNote = h('div', { class: 'msg ok' }, `PTDF recalculées par le serveur sur la topologie modifiée (${N.toLocaleString('fr-FR')} groupes connectés).`);
+    } catch (err) {
+      srvNote = h('div', { class: 'msg err' }, `Recalcul serveur indisponible (${err.message}) : PTDF du snapshot d'origine.`);
+    }
+  }
+  if (!v) {
+    const [col, { sum: sumAll, N, E }] = await Promise.all([lineCol(l.ptdf), topoSum()]);
+    const sum = sumAll[l.ptdf];
+    v = new Map(d.gens.filter((g) => genAvail(g, E)).map((g) => { const p = col[g.row] / sc; return [g.i, p - (sum - p) / (N - 1)]; }));
+  }
   if (S.mode !== 'simu' || S.sub !== 'line' || d.lines[S.lineSel] !== l) return;
-  const sum = sumAll[l.ptdf], sc = d.scale;
-  const avail = d.gens.filter((g) => genAvail(g, E));
-  const v = new Map(avail.map((g) => { const p = col[g.row] / sc; return [g.i, p - (sum - p) / (N - 1)]; }));
+  const avail = [...v.keys()].map((i) => d.gens[i]);
   const order = avail.map((g) => g.i).sort((a, b) => Math.abs(v.get(b)) - Math.abs(v.get(a)));
+  if (srvNote) res.before(srvNote);
   if (!order.length || Math.abs(v.get(order[0])) < 1e-4) {
     res.replaceWith(h('div', { class: 'msg err' }, 'Aucun groupe n\'influence cette ligne : elle est en antenne (elle n\'alimente que des consommations) ou isolée du reste du réseau.'));
     S.subFactors = new Map(); renderLegend(); styleLines(); styleSubs(); return;
