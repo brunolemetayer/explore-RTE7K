@@ -2657,7 +2657,7 @@
             </g>
         </g>
         <g id="2326">
-            <polyline class="nad-vl300to500 nad-edge-path" points="-1106.55,1381.98 -1266.21,1237.74"/>
+            <polyline class="nad-vl300to500 nad-edge-path" points="-1106.54,1381.98 -1266.21,1237.74"/>
             <g>
                 <circle class="nad-vl180to300 nad-winding" cx="-1295.89" cy="1210.93" r="20.00"/>
                 <circle class="nad-vl300to500 nad-winding" cx="-1281.05" cy="1224.34" r="20.00"/>

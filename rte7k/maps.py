@@ -30,12 +30,17 @@ def _point_layer(name, features, show, radius_key="r"):
 
 
 def build_map(network, positions: pd.DataFrame, min_kv: float = 60, show_generators: bool = True) -> folium.Map:
-    """Postes, lignes (une couche par niveau de tension) et capacités de production, sur fond OpenStreetMap."""
+    """Postes, lignes (une couche par niveau de tension) et capacités de production, sur fond de carte Esri."""
     vl = network.get_voltage_levels()[["substation_id", "nominal_v"]]
     subs = network.get_substations(all_attributes=True)
     pos = positions[["lat", "lon", "source"]].dropna(subset=["lat"])
 
-    m = folium.Map(location=[46.6, 2.5], zoom_start=6, tiles="OpenStreetMap", prefer_canvas=True)
+    # Fonds Esri : les tuiles OpenStreetMap refusent les pages ouvertes en local (file://, sans Referer)
+    m = folium.Map(location=[46.6, 2.5], zoom_start=6, tiles=None, prefer_canvas=True)
+    for i, (name, service) in enumerate([("Esri gris clair", "Canvas/World_Light_Gray_Base"),
+                                          ("Esri topographique", "World_Topo_Map")]):
+        folium.TileLayer(f"https://server.arcgisonline.com/ArcGIS/rest/services/{service}/MapServer/tile/{{z}}/{{y}}/{{x}}",
+                         attr="Tiles &copy; Esri | Positions des postes &copy; contributeurs OpenStreetMap (ODbL)", name=name, overlay=False, control=True, show=i == 0).add_to(m)
 
     # Lignes : segment droit entre les deux postes (le tracé réel n'est pas dans le fichier)
     lines = network.get_lines(all_attributes=True)
