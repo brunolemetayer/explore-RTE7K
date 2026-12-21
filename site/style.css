@@ -17,10 +17,12 @@ button { cursor: pointer; }
 .brand-title { font-size: 19px; font-weight: 700; }
 .brand-sub { font-size: 12px; color: var(--brand-200); }
 .seg { display: flex; background: var(--nav-2); border-radius: var(--r-m); padding: 4px; gap: 4px; }
-.seg button { min-height: 36px; padding: 6px 14px; border: none; border-radius: var(--r-s); font-weight: 700; background: transparent; color: var(--brand-100); }
+.seg button { height: 36px; padding: 6px 14px; border: none; border-radius: var(--r-s); font-weight: 700; background: transparent; color: var(--brand-100); }
 .seg button[aria-selected="true"] { background: #fff; color: var(--nav); }
-.top-field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--brand-200); }
-.top-field select { font-size: 14px; padding: 7px 9px; border-radius: var(--r-s); border: 1px solid var(--brand-hover); background: var(--nav-2); color: #fff; }
+.top-controls { display: flex; align-items: center; gap: 10px; }
+.top-field { font-size: 13px; font-weight: 600; color: var(--brand-200); }
+.top-controls select { height: 44px; font-size: 14px; padding: 0 10px; border-radius: var(--r-s); border: 1px solid var(--brand-hover); background: var(--nav-2); color: #fff; }
+.top .seg { margin-left: auto; }
 
 .layout { display: flex; flex-wrap: wrap; gap: 16px; padding: 16px; align-items: flex-start; }
 .card { background: #fff; border: 1px solid var(--border); border-radius: var(--r-m); }
