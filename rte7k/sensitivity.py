@@ -24,6 +24,9 @@ def fill_ssh(network) -> None:
     network.update_loads(id=lo.index, p0=[0.0] * len(lo), q0=[0.0] * len(lo))
     dl = network.get_dangling_lines()
     network.update_dangling_lines(id=dl.index, p0=[0.0] * len(dl), q0=[0.0] * len(dl))
+    bat = network.get_batteries()
+    if len(bat):
+        network.update_batteries(id=bat.index, target_p=[0.0] * len(bat), target_q=[0.0] * len(bat))
     sh = network.get_shunt_compensators()
     network.update_shunt_compensators(id=sh.index, voltage_regulation_on=[False] * len(sh))
     for get, update in ((network.get_ratio_tap_changers, network.update_ratio_tap_changers),
