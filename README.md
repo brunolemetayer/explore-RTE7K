@@ -38,3 +38,31 @@ Carte interactive (postes, lignes 225/400 kV, nucléaire) :
 ![](docs/img/carte.png)
 
 *Positions des postes : © contributeurs OpenStreetMap, licence ODbL.*
+
+## Site d'exploration (statique)
+
+Le dossier `site/` contient un site sans serveur : carte de tous les postes et lignes (20 à 400 kV),
+schéma unifilaire cliquable de chaque poste, et simulation d'influence des groupes sur les lignes
+(sensibilités DC précalculées).
+
+Construire les données puis servir le site en local :
+
+```bash
+python -m rte7k.site_build --out site 2021/04/27/recollement-auto-20210427-0100-enrichi.xiidm.bz2
+python -m http.server -d site 8000   # puis http://localhost:8000
+```
+
+Compter environ 3 minutes et 120 Mo par snapshot. Les données de chaque snapshot vont dans
+`site/data/<AAAAMMJJ-HHMM>/` : `base.json` (postes, lignes, groupes), `ptdf/g/*.bin` et `ptdf/l/*.bin`
+(matrice PTDF groupe × ligne, découpée par groupe et par ligne, chargée à la demande),
+`subs/*.json.gz` (schéma unifilaire SVG, organes de coupure et départs de chaque poste).
+
+Déploiement : le workflow `.github/workflows/pages.yml` construit le site pour trois snapshots
+(nuit d'avril, soirée d'hiver, midi d'été) et le publie sur GitHub Pages à chaque push sur `main`
+touchant `site/`, `rte7k/` ou `assets/`. Il se lance aussi à la main (onglet Actions, « Run workflow »)
+avec une autre liste de snapshots. Il faut d'abord activer Pages : Settings > Pages > Source :
+« GitHub Actions ».
+
+Limites : les modifications de topologie sont visuelles (les sensibilités restent celles du snapshot
+d'origine), et les lignes en antenne n'ont aucune influence en DC. Sources des fichiers de `assets/` :
+positions OpenStreetMap (ODbL), noms des postes ODRE (Licence Ouverte), contours Natural Earth.
