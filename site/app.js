@@ -99,7 +99,7 @@ async function loadSnapshot(key, first) {
   S.data = d; S.snap = key; S.rows = new Map(); S.cols = new Map(); S.detail = null; S.edits = new Map();
   $('snapLabel').textContent = `Snapshot du ${d.label} · ${d.subs.length.toLocaleString('fr-FR')} postes, ${d.lines.length.toLocaleString('fr-FR')} lignes, ${d.nConn.toLocaleString('fr-FR')} groupes connectés`;
   // remise à zéro complète : topologie, variantes, simulation, vue
-  S.sel = (d.subById.get('TAVEL') || d.subs.reduce((a, b) => (b.kv > a.kv ? b : a))).i;
+  S.sel = null; S.lineFilter = { q: '', src: '' };
   S.variants = []; S.topoSel = 'current'; S.sldZoom = 1; S.marks = []; S.sldSrv = null; S.srvLines = null;
   S.mains = []; S.comps = []; S.compMode = 'uniform'; S.adding = null; S.addCardSub = null;
   S.lineSel = null; S.highlight = null; S.lineFactors = null; S.subFactors = null; S.dp = null;
@@ -281,13 +281,13 @@ function styleSubs() {
     let show = shownKv && s.kv >= minKv, r = s.kv >= 400 ? 3 : s.kv >= 225 ? 2.4 : 1.8, fill = '#3e3e3d', stroke = '#ffffff', sw = 0.8;
     if (simu) fill = '#a1a1a0';
     if (SF && SF.has(i)) { const v = SF.get(i); fill = divColor(v) || '#cdcccb'; r = 3 + 6 * Math.min(1, Math.sqrt(Math.abs(v))); stroke = '#3e3e3d'; sw = 0.8; show = true; }
-    if (i === S.sel && !(simu && S.sub === 'line')) { fill = '#2964a0'; stroke = '#ffffff'; sw = 2.5; r = 8; show = true; }
+    if (i === S.sel && !simu) { fill = '#2964a0'; stroke = '#ffffff'; sw = 2.5; r = 8; show = true; }
     if (!show) { e.setAttribute('display', 'none'); return; }
     e.removeAttribute('display');
     e.setAttribute('r', r * k); e.setAttribute('fill', fill); e.setAttribute('stroke', stroke); e.setAttribute('stroke-width', sw * k);
   });
   // le poste sélectionné et les postes de simulation au premier plan
-  if (S.sel !== null && M.subEls[S.sel]) M.gSubs.append(M.subEls[S.sel]);
+  if (!simu && S.sel !== null && M.subEls[S.sel]) M.gSubs.append(M.subEls[S.sel]);
   drawMarks(k);
 }
 
@@ -364,15 +364,18 @@ function clickMap(e) {
   const p = toUser(e);
   if (S.mode === 'simu' && S.sub === 'line') {
     const li = nearestLine(p);
-    if (li !== null) { S.lineSel = li; refresh(true); }
+    if (li !== null) { S.lineSel = li; refresh(); }
     return;
   }
   const si = nearestSub(p);
-  if (si === null) { if (S.mode === 'simu') { S.addCardSub = null; renderAddCard(); } return; }
+  if (si === null) {
+    if (S.mode === 'simu') { S.addCardSub = null; renderAddCard(); } else if (S.sel !== null) { S.sel = null; styleSubs(); renderExplore(); }
+    return;
+  }
   selectSub(si);
 }
 function selectSub(i, center) {
-  S.sel = i;
+  if (S.mode === 'explore') S.sel = i;   // la sélection d'exploration n'est pas modifiée en simulation
   if (S.mode === 'simu' && S.sub === 'vary') { S.addCardSub = i; renderAddCard(); }
   if (center) { const s = S.data.subs[i]; const w = Math.min(S.view.w, 120); setView({ x: s.x - w / 2, y: s.y - w / 2, w, h: w }); }
   styleSubs();
@@ -427,9 +430,18 @@ async function refresh(fit) {
 /* ------------------------------------------------------------------ exploration */
 function editKey(sub, kind, id) { return `${sub}|${kind}|${id}`; }
 async function renderExplore() {
-  const d = S.data, s = d.subs[S.sel], side = $('side');
+  const d = S.data, side = $('side');
+  if (S.sel === null) {
+    const n = S.edits.size;
+    side.replaceChildren(h('div', { class: 'side-body' }, h('h2', {}, 'Aucun poste sélectionné'),
+      h('div', { class: 'note' }, 'Cliquez un poste sur la carte ou cherchez-le par son nom ou son code pour voir son schéma unifilaire et modifier sa topologie.'),
+      n ? h('div', { class: 'msg ok' }, `${n} modification${n > 1 ? 's' : ''} de topologie en cours.`) : null));
+    return;
+  }
+  const s = d.subs[S.sel];
   const head = h('div', { class: 'side-head' },
-    h('div', { class: 'code' }, `${s.id} · ${s.kv} kV max`),
+    h('div', { class: 'row-between' }, h('div', { class: 'code' }, `${s.id} · ${s.kv} kV max`),
+      h('button', { class: 'icon-btn', 'aria-label': 'Fermer le poste', title: 'Fermer le poste', onclick: () => { S.sel = null; styleSubs(); renderExplore(); } }, '✕')),
     h('h1', {}, s.nom),
     h('div', { class: 'place' }, [s.dep, s.region && 'centre de ' + s.region].filter(Boolean).join(', ') + ' · position ' + (s.osm ? 'OpenStreetMap' : 'estimée (voisins)')));
   const sldBox = h('div', { class: 'sld-scroll' }, h('div', { class: 'muted', style: 'padding:12px' }, 'Chargement du schéma…'));
@@ -765,7 +777,7 @@ async function renderLine(fit) {
     if (t.length < 2) return;
     d.ptdfLines.filter((x) => x.id.toLowerCase().includes(t) || d.subs[x.a].nom.toLowerCase().includes(t) || d.subs[x.b].nom.toLowerCase().includes(t))
       .sort((a, b) => b.kv - a.kv).slice(0, 8)
-      .forEach((x) => hits.append(h('button', { class: 'gen-hit', onclick: () => { S.lineSel = x.i; refresh(true); } }, h('span', {}, x.id), h('span', { class: 'muted' }, `${x.kv} kV · ${d.subs[x.a].nom} → ${d.subs[x.b].nom}`))));
+      .forEach((x) => hits.append(h('button', { class: 'gen-hit', onclick: () => { S.lineSel = x.i; refresh(); } }, h('span', {}, x.id), h('span', { class: 'muted' }, `${x.kv} kV · ${d.subs[x.a].nom} → ${d.subs[x.b].nom}`))));
   });
   const picker = h('div', { style: 'display:flex;flex-direction:column;gap:4px' }, h('label', { class: 'field-label' }, 'Choisir une ligne (ou cliquez-la sur la carte)'), input, hits);
   const help = h('div', { class: 'muted' }, 'Chaque groupe varie seul de +100 MW, compensé uniformément par tous les autres groupes de production connectés. Rouge : le transit augmente (sens côté 1 → côté 2) ; bleu : il diminue.');
@@ -809,20 +821,35 @@ async function renderLine(fit) {
     S.subFactors = new Map(); renderLegend(); styleLines(); styleSubs(); return;
   }
   const mx = Math.max(0.005, Math.abs(v.get(order[0])));
-  const SF = new Map();
-  order.slice(0, 300).forEach((g) => { const s = d.gens[g].sub, x = v.get(g) / mx; if (!SF.has(s) || Math.abs(x) > Math.abs(SF.get(s))) SF.set(s, x); });
-  S.subFactors = SF; S.lineScaleMW = mx;
-  const top = order.slice(0, 20);
-  res.replaceWith(h('div', { style: 'overflow-x:auto' }, h('table', { class: 't' },
-    h('thead', {}, h('tr', {}, h('th', {}, 'Groupe'), h('th', {}, 'Poste'), h('th', { class: 'num' }, 'MW sur la ligne pour +100 MW'))),
-    h('tbody', {}, ...top.map((g) => { const G = d.gens[g];
-      return h('tr', { onclick: () => { const s = d.subs[G.sub]; setView({ x: s.x - 40, y: s.y - 40, w: 80, h: 80 }); }, title: genName(G) },
-        h('td', { class: 'id' }, G.id), h('td', { style: 'font-size:12px' }, d.subs[G.sub].nom), h('td', { class: 'num' }, chip(v.get(g) / mx, fmt(100 * v.get(g), 1)))); })))));
-  // vue : la ligne et tous les groupes influents du tableau
-  if (fit) {
-    const pts = [d.subs[l.a], d.subs[l.b], ...top.map((g) => d.subs[d.gens[g].sub])];
-    fitBox(Math.min(...pts.map((p) => p.x)), Math.min(...pts.map((p) => p.y)), Math.max(...pts.map((p) => p.x)), Math.max(...pts.map((p) => p.y)), 0.1);
-  }
+  S.lineScaleMW = mx;
+  // filtres : nom (groupe ou poste) et filière ; ils s'appliquent au tableau et à la carte
+  const F = S.lineFilter || (S.lineFilter = { q: '', src: '' });
+  const srcs = [...new Set(avail.map((g) => g.src))].sort((a, b) => (SRC[a] || a).localeCompare(SRC[b] || b));
+  const qIn = h('input', { type: 'search', value: F.q, placeholder: 'Nom du groupe ou du poste', autocomplete: 'off', 'aria-label': 'Filtrer par nom', style: 'flex:2 1 160px;min-width:0' });
+  const srcSel = h('select', { 'aria-label': 'Filtrer par filière', style: 'flex:1 1 120px;height:40px;border-radius:4px;border:1px solid #737272;padding:0 8px;background:#fff' },
+    h('option', { value: '' }, 'Toutes filières'), ...srcs.map((x) => h('option', { value: x }, SRC[x] || x)));
+  srcSel.value = F.src;
+  const tableBox = h('div', { style: 'overflow-x:auto' });
+  const draw = () => {
+    const q = F.q.trim().toLowerCase();
+    const kept = order.filter((g) => { const G = d.gens[g]; return (!F.src || G.src === F.src) && (!q || G.id.toLowerCase().includes(q) || d.subs[G.sub].nom.toLowerCase().includes(q)); });
+    const SF = new Map();
+    kept.slice(0, 300).forEach((g) => { const sb = d.gens[g].sub, x = v.get(g) / mx; if (!SF.has(sb) || Math.abs(x) > Math.abs(SF.get(sb))) SF.set(sb, x); });
+    S.subFactors = SF;
+    const top = kept.slice(0, 20);
+    tableBox.replaceChildren(...[!top.length ? h('div', { class: 'note' }, 'Aucun groupe ne correspond au filtre.') : h('table', { class: 't' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Groupe'), h('th', {}, 'Poste · filière'), h('th', { class: 'num' }, 'MW sur la ligne pour +100 MW'))),
+      h('tbody', {}, ...top.map((g) => { const G = d.gens[g];
+        return h('tr', { onclick: () => { const sb = d.subs[G.sub]; setView({ x: sb.x - 40, y: sb.y - 40, w: 80, h: 80 }); }, title: genName(G) },
+          h('td', { class: 'id' }, G.id), h('td', { style: 'font-size:12px' }, `${d.subs[G.sub].nom} · ${SRC[G.src] || G.src}`), h('td', { class: 'num' }, chip(v.get(g) / mx, fmt(100 * v.get(g), 1)))); }))),
+      kept.length > 20 && h('div', { class: 'muted', style: 'padding-top:6px' }, `20 premiers sur ${kept.length.toLocaleString('fr-FR')} groupes.`)].filter(Boolean));
+    styleSubs();
+  };
+  qIn.addEventListener('input', () => { F.q = qIn.value; draw(); });
+  srcSel.addEventListener('change', () => { F.src = srcSel.value; draw(); });
+  res.replaceWith(h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, qIn, srcSel), tableBox));
+  draw();
   renderLegend(); styleLines(); styleSubs();
 }
 

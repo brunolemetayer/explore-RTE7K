@@ -123,3 +123,20 @@ table.t { border-collapse: separate; border-spacing: 0; width: 100%; font-size: 
 .t .num { text-align: right; font-variant-numeric: tabular-nums; }
 .t .id { font: 500 12px var(--mono); }
 .val-chip { display: inline-block; min-width: 58px; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; padding: 2px 6px; border-radius: var(--r-s); }
+
+/* Lien d'en-tête et page de documentation */
+.top-link { color: var(--brand-100); font-weight: 700; text-decoration: none; padding: 8px 4px; }
+.top-link:hover, .top-link:focus { color: #fff; text-decoration: underline; }
+.doc-page .top-link { margin-left: auto; }
+.credits a { color: inherit; }
+.doc { max-width: 920px; margin: 24px auto; padding: 8px 40px 32px; line-height: 1.6; font-size: 15px; }
+.doc h1 { font-size: 28px; color: var(--nav); margin: 24px 0 8px; }
+.doc h2 { font-size: 20px; color: var(--brand-text); margin: 32px 0 8px; padding-top: 16px; border-top: 1px solid var(--bg-2); }
+.doc a { color: var(--brand); }
+.doc code { font: 13px var(--mono); background: var(--brand-50); border-radius: var(--r-s); padding: 1px 4px; overflow-wrap: anywhere; }
+.doc ul, .doc ol { padding-left: 22px; }
+.doc li { margin: 6px 0; }
+.doc table { width: 100%; border-collapse: collapse; font-size: 14px; margin: 12px 0; }
+.doc th, .doc td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid var(--bg-2); }
+.doc th { background: var(--brand-50); color: var(--nav); }
+@media (max-width: 640px) { .doc { margin: 0; border-radius: 0; padding: 8px 18px 24px; } }
