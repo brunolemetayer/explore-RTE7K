@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Explorateur RTE7000</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <div class="brand-title">Explorateur RTE7000</div>
+    <div class="brand-sub" id="snapLabel">Réseau de transport d'électricité</div>
+  </div>
+  <div class="seg" role="tablist" aria-label="Mode">
+    <button role="tab" id="tabExplore" aria-selected="true">Exploration</button>
+    <button role="tab" id="tabSimu" aria-selected="false">Simulation d'influence</button>
+  </div>
+  <label class="top-field">Snapshot
+    <select id="snapSelect"></select>
+  </label>
+</header>
+
+<main class="layout">
+  <section class="card map-card" aria-label="Carte du réseau">
+    <div class="map-tools">
+      <div class="search">
+        <label for="q">Rechercher un poste</label>
+        <input id="q" type="search" autocomplete="off" placeholder="Nom ou code, ex. Tavel, GRAV5">
+        <div class="search-hits" id="qHits" hidden></div>
+      </div>
+      <div class="kv-toggles" id="kvToggles" aria-label="Niveaux de tension affichés"></div>
+      <div class="zoom">
+        <button id="zoomIn" aria-label="Zoomer">+</button>
+        <button id="zoomOut" aria-label="Dézoomer">−</button>
+        <button id="zoomFit">Vue France</button>
+      </div>
+    </div>
+    <div class="map-wrap" id="mapWrap">
+      <div class="loading" id="loading">Chargement du réseau…</div>
+      <svg id="map" role="img" aria-label="Carte des postes et lignes"></svg>
+      <div class="tooltip" id="tooltip" hidden></div>
+      <div class="add-card" id="addCard" hidden></div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div class="credits">Positions des postes : © contributeurs OpenStreetMap (ODbL), complétées par les voisins électriques. Noms : RTE, ODRE. Fond : Natural Earth. Données réseau : OpenSynth D-GITT-RTE7000-2021.</div>
+  </section>
+
+  <aside class="card side" id="side" aria-label="Panneau latéral"></aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
