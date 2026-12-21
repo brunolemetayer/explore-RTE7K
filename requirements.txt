@@ -1,0 +1,5 @@
+pypowsybl>=1.18
+pandas
+folium
+ipython
+jupyter
