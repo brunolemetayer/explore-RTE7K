@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Documentation · Explorateur RTE7000</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="doc-page">
+<header class="top">
+  <div class="brand">
+    <div class="brand-title">Explorateur RTE7000</div>
+    <div class="brand-sub">Documentation</div>
+  </div>
+  <a class="top-link" href="./">← Retour à la carte</a>
+</header>
+<main class="doc card">
+<h1>Sources de données</h1>
+<p>Cette section décrit précisément d'où vient chaque information affichée par le site. Elle est reprise dans le README du dépôt.
+Les chiffres sont ceux du snapshot du 27/04/2021 à 01:00.</p>
+<h2>Vue d'ensemble</h2>
+<table>
+<thead>
+<tr>
+  <th>Information affichée</th>
+  <th>Source</th>
+  <th>Licence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+  <td>Postes, niveaux de tension, lignes, transformateurs, organes de coupure, groupes</td>
+  <td>Snapshot IIDM du jeu <a target="_blank" rel="noopener" href="https://huggingface.co/datasets/OpenSynth/D-GITT-RTE7000-2021">OpenSynth/D-GITT-RTE7000-2021</a> (RTE)</td>
+  <td>CDLA-Permissive-2.0</td>
+</tr>
+<tr>
+  <td>Position géographique des postes</td>
+  <td><a target="_blank" rel="noopener" href="https://www.openstreetmap.org/">OpenStreetMap</a>, clé <code>ref:FR:RTE</code>, via l'API Overpass, complétée par calcul</td>
+  <td>ODbL 1.0</td>
+</tr>
+<tr>
+  <td>Nom et département des postes</td>
+  <td>ODRE, jeu <a target="_blank" rel="noopener" href="https://odre.opendatasoft.com/explore/dataset/postes-electriques-rte/"><code>postes-electriques-rte</code></a></td>
+  <td>Licence Ouverte Etalab 2.0</td>
+</tr>
+<tr>
+  <td>Centre régional des postes</td>
+  <td>Propriété <code>regionCvg</code> des postes dans le snapshot IIDM</td>
+  <td>CDLA-Permissive-2.0</td>
+</tr>
+<tr>
+  <td>Contours des pays</td>
+  <td><a target="_blank" rel="noopener" href="https://www.naturalearthdata.com/">Natural Earth</a> 1:10m, via le paquet npm <code>world-atlas</code> (<code>countries-10m</code>)</td>
+  <td>Domaine public</td>
+</tr>
+<tr>
+  <td>Capacité des lignes, sensibilités (PTDF), schémas unifilaires</td>
+  <td>Calculés avec <a target="_blank" rel="noopener" href="https://github.com/powsybl/pypowsybl">PyPowsybl</a> 1.18 à partir du snapshot</td>
+  <td>(calcul)</td>
+</tr>
+</tbody>
+</table>
+<h2>Réseau électrique : le snapshot IIDM</h2>
+<ul>
+<li><strong>Jeu de données</strong> : OpenSynth/D-GITT-RTE7000-2021 sur Hugging Face, publié par RTE avec
+OpenSynth/D-GITT, licence CDLA-Permissive-2.0. Un fichier toutes les 5 minutes sur toute l'année 2021,
+nommé <code>2021/MM/JJ/recollement-auto-AAAAMMJJ-HHMM-enrichi.xiidm.bz2</code> (environ 1,5 Mo compressé,
+33 Mo de XML). Format IIDM de PowSyBl en topologie détaillée <em>node-breaker</em>, lu avec
+<code>pypowsybl.network.load</code>. La liste des snapshots vient de l'API Hugging Face (<code>rte7k/data.py</code>).</li>
+<li><strong>Ce que contient un fichier</strong> : la structure et la topologie du réseau de transport, sans aucune
+injection ni aucun transit (P, Q, V, <code>target_p</code>, <code>p0</code> sont vides). Le 27/04/2021 01:00 :
+4 816 postes, 5 874 niveaux de tension, 7 744 lignes, 1 776 transformateurs à deux enroulements,
+85 836 organes de coupure, 6 887 consommations, 5 672 groupes, 45 <em>dangling lines</em>
+(interconnexions avec les pays voisins), aucune ligne HVDC.</li>
+<li><strong>Niveaux de tension</strong> : tous les niveaux du fichier sont affichés, de 20 à 400 kV. La tension
+nominale <code>nominal_v</code> d'un niveau est ramenée à sa valeur usuelle : ≥ 300 kV → 400 (le 400 kV est
+codé 380 dans les fichiers), ≥ 200 → 225, ≥ 120 → 150, ≥ 80 → 90, ≥ 60 → 63, ≥ 40 → 45, sinon 20.
+La tension d'un poste est celle de son niveau le plus élevé ; celle d'une ligne est celle de son
+côté 1. Lignes affichées : 4 120 à 63 kV, 1 599 à 225 kV, 1 460 à 90 kV, 427 à 400 kV, 70 à 45 kV,
+48 à 150 kV, 20 à 20 kV.</li>
+<li><strong>Lignes</strong> : chaque ligne IIDM (<code>get_lines</code>) est dessinée en <strong>segment droit</strong> entre les positions de
+ses deux postes ; le fichier ne contient aucun tracé. Les transformateurs relient deux niveaux d'un
+même poste et ne sont pas dessinés sur la carte. Une ligne est « en service » si elle est connectée
+à ses deux extrémités (<code>connected1</code> et <code>connected2</code>) ; sinon elle est affichée ouverte (738 lignes).
+Les interconnexions (<em>dangling lines</em>) n'ont pas de poste à l'étranger et ne sont pas dessinées.</li>
+<li><strong>Capacité d'une ligne</strong> : limite thermique permanente du côté 1, dans le groupe de limites
+sélectionné (<code>selected_limits_group_1</code>), convertie en puissance :
+<code>capacité (MW) = √3 × U_nominale côté 1 (kV) × I_permanent (A) / 1000</code>. Valeur écartée si elle est
+nulle, négative ou supérieure à 6 000 MW (82 lignes sans capacité). Elle sert à exprimer les
+variations de transit en % de la capacité.</li>
+<li><strong>Topologie des postes</strong> : le schéma unifilaire est généré par PyPowsybl
+(<code>write_single_line_diagram_svg</code>) pour chaque poste. Les organes de coupure cliquables sont les
+<em>switches</em> IIDM du poste (disjoncteurs, sectionneurs) avec leur état <code>open</code> ; les départs sont les
+lignes, transformateurs et groupes raccordés à chaque niveau de tension. Ces modifications sont
+appliquées dans une variante IIDM temporaire (<code>clone_variant</code>, <code>update_switches</code>, <code>connect</code>,
+<code>disconnect</code>) quand l'API de recalcul est utilisée.</li>
+<li><strong>Limites connues</strong> (fiche du jeu de données) : les identifiants sont en principe stables dans le
+temps, mais peuvent changer lors de travaux ou de modifications du réseau.</li>
+</ul>
+<h2>Position des postes : OpenStreetMap et calcul</h2>
+<p>Les fichiers ne contiennent aucune coordonnée. Elles sont reconstruites ainsi (<code>rte7k/geo.py</code>) :</p>
+<ol>
+<li><strong>OpenStreetMap</strong> : la requête Overpass
+<code>[out:json][timeout:240];nwr[&quot;ref:FR:RTE&quot;][&quot;power&quot;=&quot;substation&quot;];out center tags;</code>
+renvoie les postes électriques OSM qui portent le code RTE à 5 caractères dans la clé
+<code>ref:FR:RTE</code> (valeurs multiples séparées par <code>;</code> acceptées). Pour une surface (<em>way</em>, <em>relation</em>),
+la position est son centre (<code>out center</code>). Le résultat est figé dans
+<code>assets/osm_rte_substations.csv</code> (4 027 codes, extrait le 21/12/2026) : colonnes <code>ref</code>, <code>lat</code>, <code>lon</code>,
+<code>osm_name</code>, <code>osm_id</code>. © contributeurs OpenStreetMap, licence ODbL.</li>
+<li><strong>Correspondance</strong> : le code OSM est comparé à l'identifiant du poste IIDM, qui est le même code
+RTE. 3 870 postes sur 4 816 (80 %) sont placés ainsi.</li>
+<li><strong>Barycentre des voisins</strong> : les 946 autres sont placés au barycentre des postes auxquels ils sont
+reliés par une ligne ou un transformateur, en propageant de proche en proche (20 passes au plus).
+Ces positions sont approximatives ; le site les signale comme « position estimée ».</li>
+<li><strong>Projection</strong> : équirectangulaire centrée sur 46,5° N (longitudes multipliées par cos 46,5°),
+cadre longitude −5,6 à 10, latitude 41,2 à 51,4, 1 000 unités de large.</li>
+</ol>
+<h2>Noms, départements et centres régionaux des postes</h2>
+<ul>
+<li><strong>Nom et département</strong> : jeu ODRE <code>postes-electriques-rte</code> (Open Data Réseaux Énergies, données RTE),
+colonnes <code>code_poste</code>, <code>nom_poste</code>, <code>departement</code>, figé dans <code>assets/postes_rte_odre.csv</code>
+(5 042 postes après dédoublonnage), Licence Ouverte. La jointure se fait sur le code poste :
+4 717 postes sur 4 816 (98 %) ont un nom ; les autres sont affichés sous leur code. ODRE ne publie
+plus de coordonnées ni de tracés de lignes, d'où le recours à OpenStreetMap.</li>
+<li><strong>Centre régional</strong> : propriété <code>regionCvg</code> du poste dans le fichier IIDM (centre régional RTE
+dont dépend le poste, par exemple Toulouse pour Le Blayais), affichée « centre de … ».</li>
+</ul>
+<h2>Fond de carte</h2>
+<p>Contours des pays de Natural Earth au 1:10m (domaine public), pris dans le paquet npm <code>world-atlas</code>
+(<code>countries-10m.json</code>) et convertis avec <code>topojson-client</code>, coordonnées arrondies à 3 décimales, dans
+<code>assets/countries.json</code>. Aucune tuile de carte n'est chargée.</p>
+<h2>Groupes de production</h2>
+<ul>
+<li><strong>Source</strong> : les groupes (<code>get_generators</code>) du même snapshot IIDM. Champs utilisés : identifiant,
+niveau de tension (d'où le poste et sa position), <code>energy_source</code>, <code>max_p</code>, <code>connected</code>.
+Les puissances de consigne et produites (<code>target_p</code>, <code>p</code>) sont vides dans le jeu de données :
+<strong>le site ne montre aucune production réelle</strong>, seulement la puissance maximale.</li>
+<li><strong>Filière</strong> : <code>energy_source</code> IIDM traduit en nucléaire (<code>NUCLEAR</code>), thermique (<code>THERMAL</code>),
+hydraulique (<code>HYDRO</code>), éolien (<code>WIND</code>), solaire (<code>SOLAR</code>), autre (<code>OTHER</code>).</li>
+<li><strong>Sélection</strong> : seuls les groupes de <code>max_p</code> ≥ 1 MW sont gardés (3 913 sur 5 672, surtout du
+petit solaire écarté). Par filière : solaire 2 036 (801 connectés), éolien 863 (819), hydraulique 825
+(398), thermique 112 (51), nucléaire 60 (38), autre 17 (7). 2 114 groupes sont connectés.</li>
+<li><strong>Nom affiché</strong> : nom ODRE du poste de raccordement, filière et puissance maximale, par exemple
+« BLAYAIS (LE) · nucléaire · 910 MW » ; la recherche porte aussi sur l'identifiant IIDM du groupe.</li>
+<li><strong>Ce que la source ne dit pas</strong> : ni le propriétaire, ni le nom commercial de la centrale, ni la
+production à l'instant du snapshot. L'état connecté ou déconnecté est celui du fichier.</li>
+</ul>
+<h2>Sensibilités des groupes sur les lignes (PTDF)</h2>
+<ul>
+<li><strong>Préparation</strong> : le snapshot ne contient pas d'injections. <code>rte7k/sensitivity.py</code> (<code>fill_ssh</code>) met
+toutes les injections à zéro (groupes, consommations, batteries), coupe les régulations, puis
+abaisse le niveau de validation à <code>STEADY_STATE_HYPOTHESIS</code>. En courant continu, les sensibilités ne
+dépendent pas des injections, seulement de la topologie et des réactances.</li>
+<li><strong>Calcul</strong> : analyse de sensibilité DC de PyPowsybl (<code>create_dc_analysis</code>,
+<code>add_branch_flow_factor_matrix</code>) avec un nœud bilan unique (<code>distributed_slack=False</code>). Le PTDF d'un
+groupe sur une ligne est la variation du transit de la ligne (MW) pour +1 MW injecté par le groupe
+et retiré au nœud bilan. Tout transfert équilibré (somme des variations nulle) est indépendant du
+choix du nœud bilan.</li>
+<li><strong>Stockage</strong> : PTDF arrondi à 10⁻⁴ et stocké en entiers 16 bits (× 10 000), un fichier par groupe
+(<code>ptdf/g/&lt;i&gt;.bin</code>) et un par ligne en service (<code>ptdf/l/&lt;j&gt;.bin</code>).</li>
+<li><strong>Groupes déconnectés</strong> : pour pouvoir les reconnecter dans la simulation, un groupe déconnecté
+reprend le PTDF du groupe connecté de plus forte <code>max_p</code> du même niveau de tension, sinon celui du
+premier jeu de barres connecté de ce niveau (même point d'injection en DC). Sans l'un ni l'autre,
+il n'est pas simulable (21 groupes).</li>
+<li><strong>Compensation</strong> : variations des groupes principaux <code>ΔP_i</code>, compensation <code>−ΣΔP_i</code> répartie selon
+les poids choisis ; par défaut, uniformément sur tous les autres groupes connectés :
+<code>PTDF_comp = (Σ PTDF de tous les groupes connectés − Σ PTDF des principaux) / (N − n_principaux)</code>.
+Influence d'un groupe sur une ligne (mode ligne) : <code>v_g = PTDF_g − (Σ PTDF − PTDF_g) / (N − 1)</code>,
+soit l'effet de +1 MW sur ce groupe compensé uniformément par tous les autres.</li>
+<li><strong>Après reconfiguration</strong> : quand la topologie diffère du snapshot (organes de coupure, départs),
+le site demande les PTDF à l'API (<code>server/app.py</code>), qui applique les modifications dans une variante
+IIDM, refait le même calcul et renvoie la moyenne des PTDF de tous les groupes connectés via une zone
+PyPowsybl (<code>create_zone_from_injections_and_shift_keys</code>).</li>
+<li><strong>Limites</strong> : environ 2 200 lignes en antenne ont un PTDF nul pour tous les groupes (normal en DC) ;
+l'approximation DC ignore les pertes, la tension et la puissance réactive ; les groupes reconnectés
+utilisent le PTDF d'un voisin électrique.</li>
+</ul>
+
+</main>
+</body>
+</html>
