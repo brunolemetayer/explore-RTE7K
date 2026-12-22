@@ -190,10 +190,14 @@ Contours des pays de Natural Earth au 1:10m (domaine public), pris dans le paque
   (398), thermique 112 (51), nucléaire 60 (38), autre 17 (7). 2 114 groupes sont connectés.
 - **Nom affiché** : nom ODRE du poste de raccordement, filière et puissance maximale, par exemple
   « BLAYAIS (LE) · nucléaire · 910 MW » ; la recherche porte aussi sur l'identifiant IIDM du groupe.
-- **Sur la carte (mode « influence ligne »)** : un rond par poste, de surface proportionnelle à la
-  `max_p` cumulée de ses groupes retenus (5 500 MW = 18 px de rayon), coloré selon l'influence du
-  groupe le plus influent du poste. Les groupes dont l'influence est inférieure à 2 % de la plus forte
-  ne sont pas dessinés.
+- **Sur la carte (mode « influence ligne »)** : un rond par poste, coloré selon l'influence du groupe le
+  plus influent du poste. Deux tailles au choix :
+  - *Influence × Pmax* (par défaut) : surface proportionnelle à `|Σ influence × max_p|` des groupes du
+    poste, c'est-à-dire les MW induits sur la ligne si ces groupes variaient de toute leur puissance
+    maximale ; le poste le plus impactant de la ligne a 18 px de rayon. Le tableau est trié sur cette
+    valeur, et les groupes sous 1 % de la plus forte ne sont pas dessinés.
+  - *Pmax seule* : surface proportionnelle à la `max_p` cumulée (échelle fixe, 5 500 MW = 18 px de
+    rayon) ; tableau trié sur l'influence, groupes sous 2 % de la plus forte influence non dessinés.
 - **Ce que la source ne dit pas** : ni le propriétaire, ni le nom commercial de la centrale, ni la
   production à l'instant du snapshot. L'état connecté ou déconnecté est celui du fichier.
 
