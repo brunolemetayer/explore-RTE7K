@@ -281,7 +281,7 @@ function styleSubs() {
     let show = shownKv && s.kv >= minKv, r = s.kv >= 400 ? 3 : s.kv >= 225 ? 2.4 : 1.8, fill = '#3e3e3d', stroke = '#ffffff', sw = 0.8;
     if (simu) fill = '#a1a1a0';
     let fo = 1;
-    if (SF && SF.has(i)) { const o = SF.get(i); fill = divColor(o.x) || '#cdcccb'; r = genRadius(o.p); fo = 0.85; stroke = '#3e3e3d'; sw = 0.8; show = true; }
+    if (SF && SF.has(i)) { const o = SF.get(i); fill = divColor(o.x) || '#cdcccb'; r = subGenRadius(o); fo = 0.85; stroke = '#3e3e3d'; sw = 0.8; show = true; }
     if (i === S.sel && !simu) { fill = '#2964a0'; stroke = '#ffffff'; sw = 2.5; r = 8; show = true; }
     if (!show) { e.setAttribute('display', 'none'); return; }
     e.removeAttribute('display');
@@ -297,6 +297,9 @@ function styleSubs() {
 /* Rayon (px écran) d'un rond de groupes en mode ligne : surface proportionnelle à la Pmax cumulée */
 const GEN_PREF = 5500, GEN_RMAX = 18;
 const genRadius = (p) => Math.max(2.5, GEN_RMAX * Math.sqrt(p / GEN_PREF));
+// mode « influence × Pmax » : surface relative au poste le plus impactant de la ligne étudiée
+const impactRadius = (w) => Math.max(2.5, GEN_RMAX * Math.sqrt(Math.abs(w) / (S.genWMax || 1)));
+const subGenRadius = (o) => S.genSize === 'pmax' ? genRadius(o.p) : impactRadius(o.w);
 
 /* Pictos des groupes simulés : rond = principal, losange = compensation ; couleur et taille = variation */
 function drawMarks(k) {
@@ -349,7 +352,7 @@ function nearestGenSub(p) {
   if (!SF || !SF.size) return null;
   let best = null, bd = Infinity;
   SF.forEach((o, i) => {
-    const s = d.subs[i], dd = Math.hypot(s.x - p.x, s.y - p.y) / p.px, r = genRadius(o.p);
+    const s = d.subs[i], dd = Math.hypot(s.x - p.x, s.y - p.y) / p.px, r = subGenRadius(o);
     if (dd <= Math.max(r, 4) && dd - r < bd) { bd = dd - r; best = i; }
   });
   return best;
@@ -362,7 +365,7 @@ function hover(e) {
     const gi = nearestGenSub(p);
     if (gi !== null) {
       const o = S.subFactors.get(gi), s = d.subs[gi];
-      text = `${s.nom} · ${o.n} groupe${o.n > 1 ? 's' : ''}, ${o.p.toLocaleString('fr-FR')} MW max · ${fmt(100 * o.x * S.lineScaleMW, 1)} MW sur la ligne pour +100 MW`;
+      text = `${s.nom} · ${o.n} groupe${o.n > 1 ? 's' : ''}, ${o.p.toLocaleString('fr-FR')} MW max · ${fmt(100 * o.x * S.lineScaleMW, 1)} MW sur la ligne pour +100 MW, ${fmt(o.w)} MW à Pmax`;
     } else {
       const li = nearestLine(p);
       if (li !== null) text = lineLabel(d.lines[li]);
@@ -855,33 +858,47 @@ async function renderLine(fit) {
   const tableBox = h('div', { style: 'overflow-x:auto' });
   const draw = () => {
     const q = F.q.trim().toLowerCase();
-    const kept = order.filter((g) => { const G = d.gens[g]; return (!F.src || G.src === F.src) && (!q || G.id.toLowerCase().includes(q) || d.subs[G.sub].nom.toLowerCase().includes(q)); });
+    const impact = S.genSize !== 'pmax';
+    const w = (g) => v.get(g) * d.gens[g].pmax;  // MW induits sur la ligne si le groupe varie de toute sa Pmax
+    const kept = (impact ? [...order].sort((a, b) => Math.abs(w(b)) - Math.abs(w(a))) : order).filter((g) => { const G = d.gens[g]; return (!F.src || G.src === F.src) && (!q || G.id.toLowerCase().includes(q) || d.subs[G.sub].nom.toLowerCase().includes(q)); });
     const SF = new Map();
-    // un rond par poste : surface proportionnelle à la Pmax cumulée des groupes retenus, couleur = influence
-    kept.filter((g) => Math.abs(v.get(g)) >= 0.02 * mx).slice(0, 2000).forEach((g) => {
-      const G = d.gens[g], x = v.get(g) / mx, o = SF.get(G.sub) || { x: 0, p: 0, n: 0 };
+    // un rond par poste, couleur = influence ; surface proportionnelle à |influence × Pmax| cumulée (par défaut)
+    // ou à la Pmax cumulée des groupes retenus
+    const wTop = kept.length ? Math.abs(w(kept[0])) : 0;
+    kept.filter((g) => impact ? Math.abs(w(g)) >= 0.01 * wTop : Math.abs(v.get(g)) >= 0.02 * mx).slice(0, 2000).forEach((g) => {
+      const G = d.gens[g], x = v.get(g) / mx, o = SF.get(G.sub) || { x: 0, p: 0, n: 0, w: 0 };
       if (Math.abs(x) > Math.abs(o.x)) o.x = x;
-      o.p += G.pmax; o.n += 1; SF.set(G.sub, o);
+      o.p += G.pmax; o.w += w(g); o.n += 1; SF.set(G.sub, o);
     });
     S.subFactors = SF;
+    S.genWMax = Math.max(1, ...[...SF.values()].map((o) => Math.abs(o.w)));
     const top = kept.slice(0, 20);
     tableBox.replaceChildren(...[!top.length ? h('div', { class: 'note' }, 'Aucun groupe ne correspond au filtre.') : h('table', { class: 't' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Groupe'), h('th', {}, 'Poste · filière'), h('th', { class: 'num' }, 'MW sur la ligne pour +100 MW'))),
+      h('thead', {}, h('tr', {}, h('th', {}, 'Groupe'), h('th', {}, 'Poste · filière'), h('th', { class: 'num' }, 'MW sur la ligne pour +100 MW'), h('th', { class: 'num' }, 'MW sur la ligne à Pmax'))),
       h('tbody', {}, ...top.map((g) => { const G = d.gens[g];
         return h('tr', { onclick: () => { const sb = d.subs[G.sub]; setView({ x: sb.x - 40, y: sb.y - 40, w: 80, h: 80 }); }, title: genName(G) },
-          h('td', { class: 'id' }, G.id), h('td', { style: 'font-size:12px' }, `${d.subs[G.sub].nom} · ${SRC[G.src] || G.src}`), h('td', { class: 'num' }, chip(v.get(g) / mx, fmt(100 * v.get(g), 1)))); }))),
+          h('td', { class: 'id' }, G.id), h('td', { style: 'font-size:12px' }, `${d.subs[G.sub].nom} · ${SRC[G.src] || G.src}`), h('td', { class: 'num' }, chip(v.get(g) / mx, fmt(100 * v.get(g), 1))), h('td', { class: 'num' }, fmt(w(g)))); }))),
       kept.length > 20 && h('div', { class: 'muted', style: 'padding-top:6px' }, `20 premiers sur ${kept.length.toLocaleString('fr-FR')} groupes.`)].filter(Boolean));
     styleSubs();
   };
+  const sizeBtn = (mode, label) => h('button', { class: 'chip-toggle', 'aria-pressed': (S.genSize === 'pmax') === (mode === 'pmax'),
+    onclick: (e) => { S.genSize = mode; sizeBox.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', b === e.currentTarget)); draw(); renderLegend(); } }, label);
+  const sizeBox = h('div', { style: 'display:flex;gap:6px;align-items:center;flex-wrap:wrap' },
+    h('span', { class: 'field-label' }, 'Taille des ronds :'), sizeBtn('impact', 'Influence × Pmax'), sizeBtn('pmax', 'Pmax seule'));
   qIn.addEventListener('input', () => { F.q = qIn.value; draw(); });
   srcSel.addEventListener('change', () => { F.src = srcSel.value; draw(); });
   res.replaceWith(h('div', { style: 'display:flex;flex-direction:column;gap:8px' },
-    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, qIn, srcSel), tableBox));
+    h('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' }, qIn, srcSel), sizeBox, tableBox));
   draw();
   renderLegend(); styleLines(); styleSubs();
 }
 
 /* ------------------------------------------------------------------ légende */
+// trois valeurs rondes de référence sous le maximum (1, 2 ou 5 × 10^n)
+function niceRefs(max) {
+  const nice = (x) => { const e = 10 ** Math.floor(Math.log10(x)), m = x / e; return (m >= 5 ? 5 : m >= 2 ? 2 : 1) * e; };
+  return [...new Set([nice(max / 25), nice(max / 5), nice(max)])].filter((x) => x >= 1);
+}
 function renderLegend() {
   const L = $('legend');
   const kvKey = h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap;align-items:center' },
@@ -903,9 +920,10 @@ function renderLegend() {
     L.replaceChildren(...[h('b', {}, 'Influence sur la ligne étudiée'),
       mx && h('div', { class: 'ramp' }), mx && h('div', { class: 'ramp-labels' }, h('span', {}, fmt(-100 * mx) + ' MW'), h('span', {}, '0'), h('span', {}, fmt(100 * mx) + ' MW')),
       h('div', {}, mx ? 'Groupes regroupés par poste, colorés selon les MW induits sur la ligne pour +100 MW produits.' : 'Cliquez une ligne sur la carte pour voir les groupes qui l\'influencent.'),
-      mx && h('div', {}, 'Surface des ronds : Pmax cumulée des groupes du poste.'),
+      mx && h('div', {}, S.genSize === 'pmax' ? 'Surface des ronds : Pmax cumulée des groupes du poste.'
+        : 'Surface des ronds : MW induits sur la ligne si les groupes du poste varient de toute leur Pmax (influence × Pmax).'),
       mx && h('div', { style: 'display:flex;gap:10px;align-items:center;white-space:nowrap' },
-        ...[100, 1000, 5000].map((p) => { const r = genRadius(p);
+        ...(S.genSize === 'pmax' ? [100, 1000, 5000] : niceRefs(S.genWMax || 1)).map((p) => { const r = S.genSize === 'pmax' ? genRadius(p) : impactRadius(p);
           return h('span', { style: 'display:inline-flex;align-items:center;gap:4px' },
             h('span', { style: `display:inline-block;width:${2 * r}px;height:${2 * r}px;border-radius:50%;background:#e1e1e0;border:1px solid #3e3e3d` }), p.toLocaleString('fr-FR') + ' MW'); })),
       kvKey].filter(Boolean));
