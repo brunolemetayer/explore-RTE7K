@@ -280,16 +280,23 @@ function styleSubs() {
     const shownKv = S.kv.has(kvBand(s.kv));
     let show = shownKv && s.kv >= minKv, r = s.kv >= 400 ? 3 : s.kv >= 225 ? 2.4 : 1.8, fill = '#3e3e3d', stroke = '#ffffff', sw = 0.8;
     if (simu) fill = '#a1a1a0';
-    if (SF && SF.has(i)) { const v = SF.get(i); fill = divColor(v) || '#cdcccb'; r = 3 + 6 * Math.min(1, Math.sqrt(Math.abs(v))); stroke = '#3e3e3d'; sw = 0.8; show = true; }
+    let fo = 1;
+    if (SF && SF.has(i)) { const o = SF.get(i); fill = divColor(o.x) || '#cdcccb'; r = genRadius(o.p); fo = 0.85; stroke = '#3e3e3d'; sw = 0.8; show = true; }
     if (i === S.sel && !simu) { fill = '#2964a0'; stroke = '#ffffff'; sw = 2.5; r = 8; show = true; }
     if (!show) { e.setAttribute('display', 'none'); return; }
     e.removeAttribute('display');
-    e.setAttribute('r', r * k); e.setAttribute('fill', fill); e.setAttribute('stroke', stroke); e.setAttribute('stroke-width', sw * k);
+    e.setAttribute('r', r * k); e.setAttribute('fill', fill); e.setAttribute('fill-opacity', fo); e.setAttribute('stroke', stroke); e.setAttribute('stroke-width', sw * k);
   });
   // le poste sélectionné et les postes de simulation au premier plan
   if (!simu && S.sel !== null && M.subEls[S.sel]) M.gSubs.append(M.subEls[S.sel]);
+  // groupes de la ligne étudiée : les plus gros dessous, les petits restent visibles
+  if (SF) [...SF.entries()].sort((a, b) => b[1].p - a[1].p).forEach(([i]) => M.gSubs.append(M.subEls[i]));
   drawMarks(k);
 }
+
+/* Rayon (px écran) d'un rond de groupes en mode ligne : surface proportionnelle à la Pmax cumulée */
+const GEN_PREF = 5500, GEN_RMAX = 18;
+const genRadius = (p) => Math.max(2.5, GEN_RMAX * Math.sqrt(p / GEN_PREF));
 
 /* Pictos des groupes simulés : rond = principal, losange = compensation ; couleur et taille = variation */
 function drawMarks(k) {
@@ -337,13 +344,29 @@ function nearestLine(p, tolPx = 7) {
   });
   return best;
 }
+function nearestGenSub(p) {
+  const SF = S.subFactors, d = S.data;
+  if (!SF || !SF.size) return null;
+  let best = null, bd = Infinity;
+  SF.forEach((o, i) => {
+    const s = d.subs[i], dd = Math.hypot(s.x - p.x, s.y - p.y) / p.px, r = genRadius(o.p);
+    if (dd <= Math.max(r, 4) && dd - r < bd) { bd = dd - r; best = i; }
+  });
+  return best;
+}
 function hover(e) {
   if (!S.data) return;
   const p = toUser(e), tip = $('tooltip'), d = S.data;
   let text = null;
   if (S.mode === 'simu' && S.sub === 'line') {
-    const li = nearestLine(p);
-    if (li !== null) text = lineLabel(d.lines[li]);
+    const gi = nearestGenSub(p);
+    if (gi !== null) {
+      const o = S.subFactors.get(gi), s = d.subs[gi];
+      text = `${s.nom} · ${o.n} groupe${o.n > 1 ? 's' : ''}, ${o.p.toLocaleString('fr-FR')} MW max · ${fmt(100 * o.x * S.lineScaleMW, 1)} MW sur la ligne pour +100 MW`;
+    } else {
+      const li = nearestLine(p);
+      if (li !== null) text = lineLabel(d.lines[li]);
+    }
   } else {
     const si = nearestSub(p, S.lineFactors ? 5 : 9);
     if (si !== null) { const s = d.subs[si]; text = `${s.nom} (${s.id}) · ${s.kv} kV`; }
@@ -834,7 +857,12 @@ async function renderLine(fit) {
     const q = F.q.trim().toLowerCase();
     const kept = order.filter((g) => { const G = d.gens[g]; return (!F.src || G.src === F.src) && (!q || G.id.toLowerCase().includes(q) || d.subs[G.sub].nom.toLowerCase().includes(q)); });
     const SF = new Map();
-    kept.slice(0, 300).forEach((g) => { const sb = d.gens[g].sub, x = v.get(g) / mx; if (!SF.has(sb) || Math.abs(x) > Math.abs(SF.get(sb))) SF.set(sb, x); });
+    // un rond par poste : surface proportionnelle à la Pmax cumulée des groupes retenus, couleur = influence
+    kept.filter((g) => Math.abs(v.get(g)) >= 0.02 * mx).slice(0, 2000).forEach((g) => {
+      const G = d.gens[g], x = v.get(g) / mx, o = SF.get(G.sub) || { x: 0, p: 0, n: 0 };
+      if (Math.abs(x) > Math.abs(o.x)) o.x = x;
+      o.p += G.pmax; o.n += 1; SF.set(G.sub, o);
+    });
     S.subFactors = SF;
     const top = kept.slice(0, 20);
     tableBox.replaceChildren(...[!top.length ? h('div', { class: 'note' }, 'Aucun groupe ne correspond au filtre.') : h('table', { class: 't' },
@@ -874,7 +902,13 @@ function renderLegend() {
     const mx = S.lineScaleMW || 0;
     L.replaceChildren(...[h('b', {}, 'Influence sur la ligne étudiée'),
       mx && h('div', { class: 'ramp' }), mx && h('div', { class: 'ramp-labels' }, h('span', {}, fmt(-100 * mx) + ' MW'), h('span', {}, '0'), h('span', {}, fmt(100 * mx) + ' MW')),
-      h('div', {}, mx ? 'Postes colorés selon les MW induits sur la ligne pour +100 MW produits.' : 'Cliquez une ligne sur la carte pour voir les groupes qui l\'influencent.'), kvKey].filter(Boolean));
+      h('div', {}, mx ? 'Groupes regroupés par poste, colorés selon les MW induits sur la ligne pour +100 MW produits.' : 'Cliquez une ligne sur la carte pour voir les groupes qui l\'influencent.'),
+      mx && h('div', {}, 'Surface des ronds : Pmax cumulée des groupes du poste.'),
+      mx && h('div', { style: 'display:flex;gap:10px;align-items:center;white-space:nowrap' },
+        ...[100, 1000, 5000].map((p) => { const r = genRadius(p);
+          return h('span', { style: 'display:inline-flex;align-items:center;gap:4px' },
+            h('span', { style: `display:inline-block;width:${2 * r}px;height:${2 * r}px;border-radius:50%;background:#e1e1e0;border:1px solid #3e3e3d` }), p.toLocaleString('fr-FR') + ' MW'); })),
+      kvKey].filter(Boolean));
   }
 }
 
