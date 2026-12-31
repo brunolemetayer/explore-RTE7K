@@ -667,8 +667,115 @@ function renderAddCard() {
 }
 
 /* ------------------------------------------------------------------ simulation : faire varier */
+/* ------------------------------------------------------------ curseur « étoile » des pondérations
+   Un seul curseur répartit 100 % entre n groupes : segment pour 2 groupes, triangle pour 3
+   (coordonnées barycentriques), polygone régulier au-delà (coordonnées de Wachspress : chaque sommet
+   vaut 100 % pour son groupe, le centre donne une répartition uniforme, et la position du curseur
+   reste le barycentre des sommets pondérés). */
+const STAR_W = 300, STAR_H2 = 110, STAR_HN = 270;
+function starGeometry(n) {
+  if (n === 2) return { verts: [[50, 55], [STAR_W - 50, 55]], h: STAR_H2 };
+  const cx = STAR_W / 2, cy = n === 3 ? 158 : 140, R = n === 3 ? 108 : 98;
+  return { verts: Array.from({ length: n }, (_, i) => { const a = -Math.PI / 2 + 2 * Math.PI * i / n; return [cx + R * Math.cos(a), cy + R * Math.sin(a)]; }), h: STAR_HN };
+}
+const tri2 = (a, b, c) => ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])) / 2;
+function starWeights(verts, p) {
+  const n = verts.length;
+  if (n === 2) {
+    const [a, b] = verts, t = Math.max(0, Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2)));
+    return { w: [1 - t, t], p: [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])] };
+  }
+  // ramener le point dans le polygone (projection sur le bord le plus proche)
+  const orient = Math.sign(tri2(verts[0], verts[1], verts[2]));
+  const inside = verts.every((v, i) => orient * tri2(v, verts[(i + 1) % n], p) >= 0);
+  if (!inside) {
+    let best = null, bd = Infinity;
+    verts.forEach((a, i) => { const b = verts[(i + 1) % n], L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2;
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / L2));
+      const q = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])], dd = Math.hypot(q[0] - p[0], q[1] - p[1]);
+      if (dd < bd) { bd = dd; best = q; } });
+    p = best;
+  }
+  // sur un bord : interpolation entre ses deux sommets
+  for (let i = 0; i < n; i++) {
+    const a = verts[i], b = verts[(i + 1) % n], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (Math.abs(tri2(a, b, p)) * 2 / L < 1e-6) {
+      const t = Math.max(0, Math.min(1, Math.hypot(p[0] - a[0], p[1] - a[1]) / L)), w = new Array(n).fill(0);
+      w[i] = 1 - t; w[(i + 1) % n] += t; return { w, p };
+    }
+  }
+  const w = verts.map((v, i) => { const a = verts[(i + n - 1) % n], b = verts[(i + 1) % n];
+    return orient * tri2(a, v, b) / (orient * tri2(p, a, v) * orient * tri2(p, v, b)); });
+  const s = w.reduce((x, y) => x + y, 0);
+  return { w: w.map((x) => x / s), p };
+}
+// pourcentages entiers qui totalisent exactement 100 (plus forts restes)
+function roundPct(w) {
+  const raw = w.map((x) => x * 100), fl = raw.map(Math.floor);
+  let rest = 100 - fl.reduce((a, b) => a + b, 0);
+  raw.map((x, i) => [x - fl[i], i]).sort((a, b) => b[0] - a[0]).forEach(([, i]) => { if (rest > 0) { fl[i] += 1; rest -= 1; } });
+  return fl;
+}
+function starWidget(names, pct, onset, label) {
+  const n = names.length, { verts, h: H } = starGeometry(n);
+  const svg = s_('svg', { viewBox: `0 0 ${STAR_W} ${H}`, class: 'star', role: 'slider', tabindex: 0, 'aria-label': label });
+  const sum = pct.reduce((a, b) => a + Math.max(0, +b || 0), 0) || 1;
+  let pos = verts.reduce((acc, v, i) => [acc[0] + v[0] * Math.max(0, +pct[i] || 0) / sum, acc[1] + v[1] * Math.max(0, +pct[i] || 0) / sum], [0, 0]);
+  let cur = pct.map((x) => Math.round(+x || 0));
+  svg.append(n === 2 ? s_('line', { x1: verts[0][0], y1: verts[0][1], x2: verts[1][0], y2: verts[1][1], class: 'star-edge' })
+    : s_('polygon', { points: verts.map((v) => v.join(',')).join(' '), class: 'star-edge' }));
+  const cx = verts.reduce((a, v) => a + v[0], 0) / n, cy = verts.reduce((a, v) => a + v[1], 0) / n;
+  const spokes = verts.map((v) => { const l = s_('line', { x1: v[0], y1: v[1], x2: pos[0], y2: pos[1], class: 'star-spoke' }); svg.append(l); return l; });
+  if (n > 2) verts.forEach((v) => svg.append(s_('line', { x1: cx, y1: cy, x2: v[0], y2: v[1], class: 'star-axis' })));
+  const labels = verts.map((v, i) => {
+    svg.append(s_('circle', { cx: v[0], cy: v[1], r: 4, class: 'star-vertex' }));
+    const dx = v[0] - cx, dy = v[1] - cy, L = Math.hypot(dx, dy) || 1;
+    const lx = n === 2 ? v[0] : v[0] + 14 * dx / L, ly = n === 2 ? v[1] + 24 : v[1] + 14 * dy / L + (dy > 1 ? 10 : dy < -1 ? -14 : 0);
+    const anchor = n === 2 ? 'middle' : dx > 8 ? 'start' : dx < -8 ? 'end' : 'middle';
+    const t = s_('text', { x: lx, y: ly, 'text-anchor': anchor, class: 'star-label' });
+    const tn = s_('tspan', { x: lx, class: 'star-name' }); tn.textContent = names[i];
+    const tp = s_('tspan', { x: lx, dy: 15, class: 'star-pct' });
+    t.append(tn, tp); svg.append(t);
+    return tp;
+  });
+  const knob = s_('circle', { r: 9, class: 'star-knob' }); svg.append(knob);
+  const paint = () => {
+    knob.setAttribute('cx', pos[0]); knob.setAttribute('cy', pos[1]);
+    spokes.forEach((l, i) => { l.setAttribute('x2', pos[0]); l.setAttribute('y2', pos[1]); l.setAttribute('stroke-opacity', 0.15 + 0.85 * cur[i] / 100); });
+    labels.forEach((t, i) => { t.textContent = cur[i] + ' %'; });
+    svg.setAttribute('aria-valuetext', names.map((x, i) => `${x} ${cur[i]} %`).join(', '));
+  };
+  const toLocal = (e) => { const r = svg.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * STAR_W, (e.clientY - r.top) / r.height * H]; };
+  const moveTo = (p) => {
+    const snap = verts.findIndex((v) => Math.hypot(v[0] - p[0], v[1] - p[1]) < 10);
+    if (snap >= 0) { pos = verts[snap].slice(); cur = verts.map((_, i) => (i === snap ? 100 : 0)); }
+    else { const r = starWeights(verts, p); pos = r.p; cur = roundPct(r.w); }
+    paint();
+  };
+  let drag = false;
+  svg.addEventListener('pointerdown', (e) => { drag = true; svg.setPointerCapture(e.pointerId); moveTo(toLocal(e)); e.preventDefault(); });
+  svg.addEventListener('pointermove', (e) => { if (drag) moveTo(toLocal(e)); });
+  const end = () => { if (drag) { drag = false; onset(cur.slice()); } };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+  // clavier : flèches pour déplacer le curseur, Entrée ou relâchement pour appliquer
+  svg.addEventListener('keydown', (e) => {
+    const k = { ArrowLeft: [-6, 0], ArrowRight: [6, 0], ArrowUp: [0, -6], ArrowDown: [0, 6] }[e.key];
+    if (k) { moveTo([pos[0] + k[0], pos[1] + k[1]]); e.preventDefault(); }
+  });
+  svg.addEventListener('keyup', (e) => { if (e.key.startsWith('Arrow')) onset(cur.slice()); });
+  paint();
+  return svg;
+}
+
 async function renderVary() {
   const d = S.data, topoP = topoSum(), E = topoEdits();
+  // saisie « total + répartition » : la variation de chaque groupe principal découle du total et des parts
+  const split = S.mainMode === 'split' && S.mains.length >= 2;
+  if (split) {
+    if (S.mains.some((m) => m.share === undefined)) roundPct(S.mains.map(() => 1 / S.mains.length)).forEach((x, i) => { S.mains[i].share = x; });
+    S.mains.forEach((m) => { m.mw = Math.round((S.mainTotal || 0) * m.share / 100); });
+  }
+  const starView = S.weightView !== 'sliders';
   const okMain = S.mains.filter((m) => genAvail(d.gens[m.g], E)), okComp = S.comps.filter((c) => genAvail(d.gens[c.g], E));
   const total = okMain.reduce((a, m) => a + (+m.mw || 0), 0);
   const chosen = S.compMode === 'chosen';
@@ -694,17 +801,48 @@ async function renderVary() {
     n.addEventListener('change', () => onset(+n.value));
     return h('div', { class: 'slider-row' }, r, n, h('span', { class: 'muted' }, unit));
   };
+  const toggle = (cur, opts, onpick, label) => h('div', { class: 'mini-seg', role: 'group', 'aria-label': label },
+    ...opts.map(([val, txt]) => h('button', { class: 'chip-toggle', 'aria-pressed': cur === val, onclick: () => { if (cur !== val) onpick(val); } }, txt)));
+  const viewToggle = () => toggle(starView ? 'star' : 'sliders', [['star', 'Étoile'], ['sliders', 'Curseurs']],
+    (v) => { S.weightView = v; renderVary(); }, 'Affichage des pondérations');
+  const removeBtn = (list, i, g) => h('button', { class: 'icon-btn', 'aria-label': 'Retirer ' + g.id, onclick: () => { list.splice(i, 1); if (list === S.mains) S.mains.forEach((m) => { delete m.share; }); refresh(); } }, '✕');
+  const pmaxSum = S.mains.reduce((a, m) => a + d.gens[m.g].pmax, 0);
+  const mainItems = split
+    ? [h('div', { class: 'gen-box' }, h('div', { style: 'font-weight:700' }, 'Variation totale'),
+        sliderRow(S.mainTotal || 0, -pmaxSum, pmaxSum, 10, 'MW', (v) => { S.mainTotal = v; refresh(); }, 'Variation totale des groupes principaux')),
+      h('div', { class: 'row-between' }, h('span', { class: 'field-label' }, 'Répartition (100 %)'), viewToggle()),
+      starView ? starWidget(S.mains.map((m) => d.gens[m.g].id), S.mains.map((m) => m.share),
+        (w) => { w.forEach((x, i) => { S.mains[i].share = x; }); refresh(); }, 'Répartition de la variation entre les groupes principaux') : null,
+      ...S.mains.map((m, i) => { const g = d.gens[m.g], over = Math.abs(m.mw) > g.pmax;
+        return h('div', { class: 'gen-box' },
+          h('div', { class: 'row-between' }, h('span', { class: 'id' }, g.id),
+            h('span', { style: 'display:flex;align-items:center;gap:4px;font-weight:700' }, `${m.share} % · ${fmt(m.mw)} MW`, removeBtn(S.mains, i, g))),
+          h('div', { class: 'muted' }, genName(g)),
+          over ? h('div', { class: 'msg err' }, `Dépasse la Pmax du groupe (${g.pmax} MW).`) : null,
+          offNote(g),
+          starView ? null : sliderRow(m.share, 0, 100, 5, '%', (v) => { m.share = Math.max(0, Math.min(100, v)); refresh(); }, 'Part de ' + g.id)); }),
+      (() => { const ss = S.mains.reduce((a, m) => a + m.share, 0);
+        return ss === 100 ? null : h('div', { class: 'msg err', role: 'alert' }, `Les parts totalisent ${ss} % au lieu de 100 % : la variation totale réelle est de ${fmt(S.mains.reduce((a, m) => a + m.mw, 0))} MW.`); })()]
+    : S.mains.map((m, i) => { const g = d.gens[m.g];
+      return h('div', { class: 'gen-box' },
+        h('div', { class: 'row-between' }, h('span', { class: 'id' }, g.id),
+          h('span', { class: 'muted', style: 'display:flex;align-items:center;gap:4px' }, genName(g), removeBtn(S.mains, i, g))),
+        offNote(g),
+        sliderRow(m.mw, -g.pmax, g.pmax, 10, 'MW', (v) => { m.mw = v; refresh(); }, 'Variation de ' + g.id)); });
   const mainsBox = h('div', { style: 'display:flex;flex-direction:column;gap:10px' },
     h('div', { class: 'row-between' }, h('h2', {}, 'Groupes principaux'),
       h('button', { class: 'btn primary', onclick: () => { S.adding = S.adding === 'mains' ? null : 'mains'; renderVary(); } }, '+ Ajouter')),
     S.adding === 'mains' ? genSearchPanel('mains', h('div', { class: 'muted' }, 'Vous pouvez aussi cliquer un poste sur la carte.')) : null,
-    ...S.mains.map((m, i) => { const g = d.gens[m.g];
-      return h('div', { class: 'gen-box' },
-        h('div', { class: 'row-between' }, h('span', { class: 'id' }, g.id),
-          h('span', { class: 'muted', style: 'display:flex;align-items:center;gap:4px' }, genName(g),
-            h('button', { class: 'icon-btn', 'aria-label': 'Retirer ' + g.id, onclick: () => { S.mains.splice(i, 1); refresh(); } }, '✕'))),
-        offNote(g),
-        sliderRow(m.mw, -g.pmax, g.pmax, 10, 'MW', (v) => { m.mw = v; refresh(); }, 'Variation de ' + g.id)); }),
+    S.mains.length >= 2 ? h('div', { class: 'row-between' }, h('span', { class: 'field-label' }, 'Saisie'),
+      toggle(split ? 'split' : 'each', [['each', 'MW par groupe'], ['split', 'Total + répartition']], (v) => {
+        if (v === 'split') {
+          const tot = S.mains.reduce((a, m) => a + (+m.mw || 0), 0), abs = S.mains.reduce((a, m) => a + Math.abs(+m.mw || 0), 0);
+          S.mainTotal = tot;
+          roundPct(S.mains.map((m) => (abs ? Math.abs(+m.mw || 0) / abs : 1 / S.mains.length))).forEach((x, i) => { S.mains[i].share = x; });
+        }
+        S.mainMode = v; refresh();
+      }, 'Mode de saisie des groupes principaux')) : null,
+    ...mainItems,
     S.mains.length ? null : h('div', { class: 'muted' }, 'Ajoutez un groupe avec le bouton ou en cliquant un poste sur la carte.'),
     h('div', { style: 'font-weight:700' }, `Variation totale : ${fmt(total)} MW`));
 
@@ -715,13 +853,14 @@ async function renderVary() {
     radio('chosen', h('span', {}, h('b', {}, 'Groupes choisis'), ', avec une pondération')));
   if (chosen) {
     compBox.append(
-      h('div', { style: 'display:flex;justify-content:flex-end' }, h('button', { class: 'btn primary', onclick: () => { S.adding = S.adding === 'comps' ? null : 'comps'; renderVary(); } }, '+ Ajouter')),
+      h('div', { style: 'display:flex;justify-content:flex-end' },
+        h('button', { class: 'btn primary', onclick: () => { S.adding = S.adding === 'comps' ? null : 'comps'; renderVary(); } }, '+ Ajouter')),
       S.adding === 'comps' ? genSearchPanel('comps') : '',
       ...S.comps.map((c, i) => { const g = d.gens[c.g];
         return h('div', { class: 'gen-box' },
           h('div', { class: 'row-between' }, h('span', { class: 'id' }, g.id),
             h('span', { style: 'display:flex;align-items:center;gap:4px;font-weight:700' }, `${fmt(-total * (+c.w || 0) / 100)} MW`,
-              h('button', { class: 'icon-btn', 'aria-label': 'Retirer ' + g.id, onclick: () => { S.comps.splice(i, 1); refresh(); } }, '✕'))),
+              removeBtn(S.comps, i, g))),
           h('div', { class: 'muted' }, genName(g)),
           offNote(g),
           sliderRow(c.w, 0, 100, 5, '%', (v) => { c.w = Math.max(0, Math.min(100, v)); refresh(); }, 'Pondération de ' + g.id)); }),
